@@ -1,0 +1,793 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="author" content="Mithun-S-0071">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: file:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline';">
+    <title>System Diagnostics & Hardware Intelligence</title>
+    <link rel="icon" type="image/png" href="assets/icon.png">
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+    <!-- Hardware Initialization Loading Screen Overlay -->
+    <div id="hardwareInitOverlay" class="hardware-init-overlay">
+        <div class="init-scanner-container">
+            <div class="init-scanner-rings">
+                <div class="scanner-ring outer-ring"></div>
+                <div class="scanner-ring middle-ring"></div>
+                <div class="scanner-ring inner-ring"></div>
+                <div class="scanner-core">
+                    <div class="scanner-radar"></div>
+                    <img src="assets/icon.png" alt="Diagnostic Core" style="width: 44px; height: 44px; border-radius: 10px; z-index: 2; box-shadow: 0 0 14px rgba(0, 240, 255, 0.45); object-fit: cover;">
+                </div>
+            </div>
+            <div class="init-meta">
+                <div class="init-tag">DIAGNOSTIC ENGINE 2.0</div>
+                <h2 class="init-title">INITIALIZING HARDWARE</h2>
+                <p class="init-subtitle">Interrogating Motherboard, Telemetry Registers & Sensors</p>
+                <div class="init-progress-bar">
+                    <div class="init-progress-fill" id="initProgressFill"></div>
+                </div>
+                <div class="init-status-row">
+                    <span class="init-status-indicator"></span>
+                    <span id="initStatusText" class="init-status-text">Probing Low-Level System Registers...</span>
+                </div>
+                <div class="init-steps" id="initStepsContainer">
+                    <span class="init-step-dot active" title="DMI & BIOS"></span>
+                    <span class="init-step-dot" title="Storage & SMART"></span>
+                    <span class="init-step-dot" title="Thermals & ADL"></span>
+                    <span class="init-step-dot" title="Battery Diagnostics"></span>
+                    <span class="init-step-dot" title="Ready"></span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="app-container">
+        <!-- Top Navigation Bar -->
+        <header class="top-header">
+            <div class="header-brand">
+                <div class="brand-logo-frame" id="systemBrandLogoFrame" title="Detected Hardware Manufacturer">
+                    <img id="systemBrandLogo" src="logo/lenovo-2.svg" alt="System Logo">
+                </div>
+                <div class="brand-meta">
+                    <h1 id="headerSystemName">
+                        <span id="headerBrandTitle">System Diagnostics</span>
+                        <span class="system-status-indicator">
+                            <span class="status-dot"></span>
+                            <span id="statusLiveText">Online</span>
+                        </span>
+                    </h1>
+                    <p id="headerSystemSubtitle">Detecting hardware specifications...</p>
+                </div>
+            </div>
+
+            <div class="header-actions">
+                <div id="adminBadge" class="admin-badge" title="Click to elevate permissions">
+                    <span>🛡️ Standard User</span>
+                </div>
+                <button id="btnToggleStream" class="btn" title="Toggle Real-Time Telemetry Streaming">
+                    <span>⚡ Live: On</span>
+                </button>
+                <div class="speed-control-group" id="speedControlGroup" title="Telemetry Refresh Rate">
+                    <span class="speed-group-label">⏱️ Speed:</span>
+                    <div class="segmented-speed">
+                        <button class="speed-segment-btn" data-speed="low" data-interval="2.0" title="Low Refresh: 2.0 seconds">Low (2s)</button>
+                        <button class="speed-segment-btn" data-speed="medium" data-interval="1.0" title="Medium Refresh: 1.0 second">Med (1s)</button>
+                        <button class="speed-segment-btn active" data-speed="high" data-interval="0.5" title="High Refresh: 0.5 seconds (Real-time)">High (0.5s)</button>
+                    </div>
+                </div>
+                <button id="btnExport" class="btn" title="Export Diagnostic Report">
+                    <span>📄 Export</span>
+                </button>
+                <button id="btnRefresh" class="btn btn-primary" title="Refresh All Hardware Data">
+                    <span>🔄 Refresh</span>
+                </button>
+            </div>
+        </header>
+
+        <!-- Main Wrapper -->
+        <div class="main-wrapper">
+            <!-- Sidebar Navigation -->
+            <nav class="sidebar">
+                <div class="nav-item active" data-tab="overview">
+                    <span class="nav-icon">💻</span>
+                    <span>Overview</span>
+                </div>
+                <div class="nav-item" data-tab="cpu">
+                    <span class="nav-icon">⚡</span>
+                    <span>Processor (CPU)</span>
+                </div>
+                <div class="nav-item" data-tab="memory">
+                    <span class="nav-icon">🧮</span>
+                    <span>Memory (RAM)</span>
+                </div>
+                <div class="nav-item" data-tab="storage">
+                    <span class="nav-icon">💾</span>
+                    <span>Storage & SMART</span>
+                </div>
+                <div class="nav-item" data-tab="graphics">
+                    <span class="nav-icon">🎮</span>
+                    <span>Graphics & Displays</span>
+                </div>
+                <div class="nav-item" data-tab="thermals">
+                    <span class="nav-icon">🌡️</span>
+                    <span>Thermals & Sensors</span>
+                </div>
+                <div class="nav-item" data-tab="network">
+                    <span class="nav-icon">🌐</span>
+                    <span>Network</span>
+                </div>
+                <div class="nav-item" data-tab="peripherals">
+                    <span class="nav-icon">🔌</span>
+                    <span>Peripherals & Power</span>
+                </div>
+                <div class="nav-item" data-tab="about">
+                    <span class="nav-icon">ℹ️</span>
+                    <span>About</span>
+                </div>
+            </nav>
+
+            <!-- Main Content Viewport -->
+            <main class="content-viewport">
+                <!-- Admin Notification Banner -->
+                <div id="adminNoticeBanner" class="banner-notice warning" style="display: none;">
+                    <div>
+                        <strong>Elevated Access Notice:</strong> To query raw disk controller registers (direct SMART tables) and hardware MSR core temperatures, run this application with Administrator privileges.
+                    </div>
+                    <button id="btnRelaunchAdmin" class="btn btn-primary" style="margin-left: 14px;">
+                        🛡️ Relaunch as Admin
+                    </button>
+                </div>
+
+                <!-- 1. OVERVIEW TAB -->
+                <section id="tab-overview" class="tab-pane active">
+                    <!-- Quick Gauges Card -->
+                    <div class="card" style="margin-bottom: 20px;">
+                        <div class="card-header">
+                            <span class="card-title">🚀 Real-Time System Load</span>
+                            <span class="card-badge" id="overviewUptimeBadge">Uptime: --</span>
+                        </div>
+                        <div class="gauges-card-row">
+                            <div class="gauge-item">
+                                <div class="gauge-wrapper" id="gaugeCpu"></div>
+                                <span class="gauge-label">CPU Load</span>
+                                <span class="gauge-sub-chip" id="chipCpuTemp">-- °C</span>
+                            </div>
+                            <div class="gauge-item">
+                                <div class="gauge-wrapper" id="gaugeGpu"></div>
+                                <span class="gauge-label">GPU Load</span>
+                                <span class="gauge-sub-chip" id="chipGpuTemp">-- °C</span>
+                            </div>
+                            <div class="gauge-item">
+                                <div class="gauge-wrapper" id="gaugeMemory"></div>
+                                <span class="gauge-label">RAM Usage</span>
+                                <span class="gauge-sub-chip" id="chipRamUsed">-- GB</span>
+                            </div>
+                            <div class="gauge-item">
+                                <div class="gauge-wrapper" id="gaugeStorage"></div>
+                                <span class="gauge-label">Primary Disk</span>
+                                <span class="gauge-sub-chip" id="chipDiskTemp">-- °C</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- System & Motherboard / BIOS Grid -->
+                    <div class="grid-row">
+                        <div class="card">
+                            <div class="card-header">
+                                <span class="card-title">🖥️ Operating System</span>
+                                <span class="card-badge" id="badgeOsArch">--</span>
+                            </div>
+                            <div class="spec-list">
+                                <div class="spec-row">
+                                    <span class="spec-label">OS Name</span>
+                                    <span class="spec-val" id="valOsName">--</span>
+                                </div>
+                                <div class="spec-row">
+                                    <span class="spec-label">Version / Build</span>
+                                    <span class="spec-val" id="valOsVersion">--</span>
+                                </div>
+                                <div class="spec-row">
+                                    <span class="spec-label">Computer Name</span>
+                                    <span class="spec-val" id="valComputerName">--</span>
+                                </div>
+                                <div class="spec-row">
+                                    <span class="spec-label">Registered User</span>
+                                    <span class="spec-val" id="valRegisteredUser">--</span>
+                                </div>
+                                <div class="spec-row">
+                                    <span class="spec-label">Install Date</span>
+                                    <span class="spec-val" id="valInstallDate">--</span>
+                                </div>
+                                <div class="spec-row">
+                                    <span class="spec-label">Last Boot Time</span>
+                                    <span class="spec-val" id="valBootTime">--</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="card">
+                            <div class="card-header">
+                                <span class="card-title">⚙️ Motherboard & BIOS</span>
+                                <span class="card-badge" id="badgeBootMode">--</span>
+                            </div>
+                            <!-- System Branding OEM Showcase Banner -->
+                            <div class="mobo-brand-banner" id="overviewMoboBrandBanner">
+                                <div class="mobo-brand-logo-frame" id="overviewMoboLogoFrame" title="Detected OEM / Hardware Manufacturer">
+                                    <img id="overviewMoboLogo" src="logo/intel.svg" alt="System Logo">
+                                </div>
+                                <div class="mobo-brand-text">
+                                    <div class="mobo-brand-sub" id="overviewMoboBrandSub">AUTHENTIC OEM HARDWARE</div>
+                                    <div class="mobo-brand-title" id="overviewMoboBrandTitle">System Manufacturer</div>
+                                </div>
+                            </div>
+                            <div class="spec-list">
+                                <div class="spec-row">
+                                    <span class="spec-label">System Vendor</span>
+                                    <span class="spec-val" id="valSystemManufacturer">--</span>
+                                </div>
+                                <div class="spec-row">
+                                    <span class="spec-label">System Model</span>
+                                    <span class="spec-val" id="valSystemModel">--</span>
+                                </div>
+                                <div class="spec-row">
+                                    <span class="spec-label">Motherboard</span>
+                                    <span class="spec-val" id="valMoboProduct">--</span>
+                                </div>
+                                <div class="spec-row">
+                                    <span class="spec-label">Motherboard Serial</span>
+                                    <span class="spec-val" id="valMoboSerial">--</span>
+                                </div>
+                                <div class="spec-row">
+                                    <span class="spec-label">BIOS Vendor</span>
+                                    <span class="spec-val" id="valBiosVendor">--</span>
+                                </div>
+                                <div class="spec-row">
+                                    <span class="spec-label">BIOS Version</span>
+                                    <span class="spec-val" id="valBiosVersion">--</span>
+                                </div>
+                                <div class="spec-row">
+                                    <span class="spec-label">SMBIOS Version</span>
+                                    <span class="spec-val" id="valSmbiosVersion">--</span>
+                                </div>
+                                <div class="spec-row">
+                                    <span class="spec-label">BIOS Date</span>
+                                    <span class="spec-val" id="valBiosDate">--</span>
+                                </div>
+                                <div class="spec-row">
+                                    <span class="spec-label">Secure Boot</span>
+                                    <span class="spec-val" id="valSecureBoot">--</span>
+                                </div>
+                                <div class="spec-row">
+                                    <span class="spec-label">TPM Security Chip</span>
+                                    <span class="spec-val" id="valTpmStatus">--</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- 2. CPU TAB -->
+                <section id="tab-cpu" class="tab-pane">
+                    <div class="card" style="margin-bottom: 20px;">
+                        <div class="card-header">
+                            <span class="card-title">
+                                <img id="cpuBrandLogo" src="logo/amd.svg" style="height: 24px; vertical-align: middle; margin-right: 8px;" alt="CPU Logo">
+                                <span id="valCpuName">--</span>
+                            </span>
+                            <div style="display: flex; gap: 8px; align-items: center;">
+                                <span class="card-badge" id="badgeCpuTemp" style="color: var(--accent-cyan); border-color: rgba(56, 189, 248, 0.3);">Temp: -- °C</span>
+                                <span class="card-badge" id="badgeCpuCores">-- Cores / -- Threads</span>
+                            </div>
+                        </div>
+                        <div class="grid-row" style="margin-bottom: 10px;">
+                            <div class="spec-list">
+                                <div class="spec-row">
+                                    <span class="spec-label">Base Clock</span>
+                                    <span class="spec-val" id="valCpuBaseClock">-- MHz</span>
+                                </div>
+                                <div class="spec-row">
+                                    <span class="spec-label">Max Clock</span>
+                                    <span class="spec-val" id="valCpuMaxClock">-- MHz</span>
+                                </div>
+                                <div class="spec-row">
+                                    <span class="spec-label">Socket</span>
+                                    <span class="spec-val" id="valCpuSocket">--</span>
+                                </div>
+                            </div>
+                            <div class="spec-list">
+                                <div class="spec-row">
+                                    <span class="spec-label">L2 Cache</span>
+                                    <span class="spec-val" id="valCpuL2">-- KB</span>
+                                </div>
+                                <div class="spec-row">
+                                    <span class="spec-label">L3 Cache</span>
+                                    <span class="spec-val" id="valCpuL3">-- KB</span>
+                                </div>
+                                <div class="spec-row">
+                                    <span class="spec-label">Hardware Virtualization</span>
+                                    <span class="spec-val" id="valCpuVirt">--</span>
+                                </div>
+                            </div>
+                        </div>
+                        <div>
+                            <span class="spec-label">CPU History (Real-Time Sparkline):</span>
+                            <canvas id="sparklineCpu" class="sparkline-canvas"></canvas>
+                        </div>
+                    </div>
+
+                    <div class="card">
+                        <div class="card-header">
+                            <span class="card-title">📊 Per-Core Utilization</span>
+                            <span class="card-badge" id="badgeOverallCpuLoad">Total: --%</span>
+                        </div>
+                        <div id="coresGrid" class="cores-grid"></div>
+                    </div>
+
+                    <!-- Neural Processing Unit (NPU) Table (Only displayed on NPU-capable PCs) -->
+                    <div class="card" id="npuCard" style="display: none; margin-top: 20px;">
+                        <div class="card-header">
+                            <span class="card-title">
+                                <span style="font-size: 1.3rem; margin-right: 8px;">🧠</span>
+                                <span>Neural Processing Unit (NPU) & AI Acceleration</span>
+                            </span>
+                            <span class="card-badge" id="badgeNpuStatus" style="background: rgba(168, 85, 247, 0.2); color: #c084fc; border-color: rgba(168, 85, 247, 0.35);">NPU Active</span>
+                        </div>
+                        <div class="grid-row" style="margin-bottom: 12px;">
+                            <div class="spec-list">
+                                <div class="spec-row">
+                                    <span class="spec-label">NPU Accelerator</span>
+                                    <span class="spec-val" id="valNpuName">--</span>
+                                </div>
+                                <div class="spec-row">
+                                    <span class="spec-label">Manufacturer</span>
+                                    <span class="spec-val" id="valNpuManufacturer">--</span>
+                                </div>
+                                <div class="spec-row">
+                                    <span class="spec-label">Architecture</span>
+                                    <span class="spec-val" id="valNpuArch">Dedicated Neural Engine</span>
+                                </div>
+                            </div>
+                            <div class="spec-list">
+                                <div class="spec-row">
+                                    <span class="spec-label">Driver Version</span>
+                                    <span class="spec-val" id="valNpuDriver">--</span>
+                                </div>
+                                <div class="spec-row">
+                                    <span class="spec-label">Hardware Status</span>
+                                    <span class="spec-val" id="valNpuStatus">--</span>
+                                </div>
+                                <div class="spec-row">
+                                    <span class="spec-label">Framework Support</span>
+                                    <span class="spec-val" id="valNpuFramework">DirectML / ONNX Runtime</span>
+                                </div>
+                            </div>
+                        </div>
+                        <!-- NPU Live Telemetry Load Meter -->
+                        <div style="margin-top: 14px; padding: 14px 18px; border-radius: 10px; background: rgba(168, 85, 247, 0.06); border: 1px solid rgba(168, 85, 247, 0.2); display: flex; justify-content: space-between; align-items: center;">
+                            <div style="display: flex; align-items: center; gap: 12px;">
+                                <span style="font-size: 1.25rem;">⚡</span>
+                                <div>
+                                    <div style="font-weight: 600; color: var(--text-primary); font-size: 0.92rem;">NPU Compute Engine Utilization</div>
+                                    <div style="font-size: 0.8rem; color: var(--text-muted);" id="valNpuPnpId">Hardware Accelerated AI Core</div>
+                                </div>
+                            </div>
+                            <div style="display: flex; align-items: center; gap: 14px;">
+                                <div style="width: 140px; height: 8px; background: rgba(255,255,255,0.08); border-radius: 4px; overflow: hidden;">
+                                    <div id="npuLoadBar" style="width: 0%; height: 100%; background: linear-gradient(90deg, #a855f7, #ec4899); transition: width 0.3s ease;"></div>
+                                </div>
+                                <span id="valNpuLoad" style="font-weight: 700; color: #c084fc; font-family: monospace; font-size: 1.05rem;">0%</span>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- 3. MEMORY TAB -->
+                <section id="tab-memory" class="tab-pane">
+                    <div class="grid-row">
+                        <div class="card">
+                            <div class="card-header">
+                                <span class="card-title">🧮 Physical RAM Overview</span>
+                                <span class="card-badge" id="badgeRamTotal">-- GB Total</span>
+                            </div>
+                            <div class="spec-list">
+                                <div class="spec-row">
+                                    <span class="spec-label">Installed Memory</span>
+                                    <span class="spec-val" id="valRamTotal">--</span>
+                                </div>
+                                <div class="spec-row">
+                                    <span class="spec-label">Used Memory</span>
+                                    <span class="spec-val" id="valRamUsed">--</span>
+                                </div>
+                                <div class="spec-row">
+                                    <span class="spec-label">Available Memory</span>
+                                    <span class="spec-val" id="valRamAvailable">--</span>
+                                </div>
+                                <div class="spec-row">
+                                    <span class="spec-label">Usage Percentage</span>
+                                    <span class="spec-val" id="valRamPercent">--%</span>
+                                </div>
+                            </div>
+                            <canvas id="sparklineRam" class="sparkline-canvas" style="margin-top: 14px;"></canvas>
+                        </div>
+
+                        <div class="card">
+                            <div class="card-header">
+                                <span class="card-title">📄 Page File / Virtual Memory</span>
+                            </div>
+                            <div class="spec-list">
+                                <div class="spec-row">
+                                    <span class="spec-label">Page File Size</span>
+                                    <span class="spec-val" id="valPageTotal">--</span>
+                                </div>
+                                <div class="spec-row">
+                                    <span class="spec-label">Page File Used</span>
+                                    <span class="spec-val" id="valPageUsed">--</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="card" style="margin-top: 20px;">
+                        <div class="card-header">
+                            <span class="card-title">🧩 Memory Slots & Modules</span>
+                            <span class="card-badge" id="badgeModuleCount">-- Modules</span>
+                        </div>
+                        <div id="memoryModulesList" class="grid-row" style="margin-top: 10px;"></div>
+                    </div>
+                </section>
+
+                <!-- 4. STORAGE & SMART TAB -->
+                <section id="tab-storage" class="tab-pane">
+                    <div class="card" style="margin-bottom: 20px;">
+                        <div class="card-header">
+                            <span class="card-title">💽 Physical Drives (SSD / HDD Detection)</span>
+                            <span class="card-badge">Win32 Seek Penalty & WMI Telemetry</span>
+                        </div>
+                        <div id="physicalDisksList" class="grid-row"></div>
+                    </div>
+
+                    <div class="card" style="margin-bottom: 20px;">
+                        <div class="card-header">
+                            <span class="card-title">📁 Logical Volumes & Partitions</span>
+                        </div>
+                        <div id="volumesList" class="grid-row"></div>
+                    </div>
+
+                    <div class="card">
+                        <div class="card-header">
+                            <span class="card-title">🔍 S.M.A.R.T. Drive Health & Telemetry</span>
+                            <input type="text" id="smartSearchInput" class="search-input" placeholder="Search attributes (e.g. sectors, temp)...">
+                        </div>
+                        <div id="smartTableNotice" class="spec-label" style="margin-bottom: 8px;"></div>
+                        <div class="smart-table-container">
+                            <table class="smart-table">
+                                <thead>
+                                    <tr>
+                                        <th>ID</th>
+                                        <th>Hex</th>
+                                        <th>Attribute Name</th>
+                                        <th>Current</th>
+                                        <th>Worst</th>
+                                        <th>Threshold</th>
+                                        <th>Raw Value</th>
+                                        <th>Status</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="smartTableBody">
+                                    <tr>
+                                        <td colspan="8" style="text-align: center; color: var(--text-muted);">No SMART data loaded yet</td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- 5. GRAPHICS & DISPLAYS TAB -->
+                <section id="tab-graphics" class="tab-pane">
+                    <div class="card" style="margin-bottom: 20px;">
+                        <div class="card-header">
+                            <span class="card-title">🎮 Graphics Processing Units (GPU)</span>
+                            <div style="display: flex; gap: 8px; align-items: center;">
+                                <span class="card-badge" id="badgeGpuTemp" style="color: var(--accent-purple); border-color: rgba(168, 85, 247, 0.3);">Temp: -- °C</span>
+                                <span class="card-badge" id="badgeGpuLive">Load: 0.0%</span>
+                            </div>
+                        </div>
+                        <div id="gpuCardsList" class="grid-row"></div>
+                        <div style="margin-top: 14px;">
+                            <span class="spec-label">3D GPU Engine Load History (0.5s Real-Time):</span>
+                            <canvas id="sparklineGpu" class="sparkline-canvas"></canvas>
+                        </div>
+                    </div>
+
+                    <div class="card">
+                        <div class="card-header">
+                            <span class="card-title">🖥️ Connected Displays & Monitors</span>
+                        </div>
+                        <div id="displaysList" class="grid-row"></div>
+                    </div>
+                </section>
+
+                <!-- 6. THERMALS & SENSORS TAB -->
+                <section id="tab-thermals" class="tab-pane">
+                    <div class="card" style="margin-bottom: 20px;">
+                        <div class="card-header">
+                            <span class="card-title">🌡️ System Temperatures</span>
+                            <span class="card-badge" id="badgeSensorSource">ACPI / Hardware Sensors</span>
+                        </div>
+                        <div id="thermalsGrid" class="thermal-grid"></div>
+                    </div>
+
+                    <div class="card">
+                        <div class="card-header">
+                            <span class="card-title">🌀 Cooling Fans & Thermal Zones</span>
+                        </div>
+                        <div id="fansGrid" class="thermal-grid"></div>
+                    </div>
+                </section>
+
+                <!-- 7. NETWORK TAB -->
+                <section id="tab-network" class="tab-pane">
+                    <!-- Wi-Fi Telemetry & Usage Card -->
+                    <div class="card" id="wifiUsageCard" style="margin-bottom: 20px;">
+                        <div class="card-header">
+                            <span class="card-title">📡 Wi-Fi Live Telemetry & Data Usage</span>
+                            <div style="display: flex; gap: 8px; align-items: center;">
+                                <span class="card-badge" id="badgeWifiState">Connected</span>
+                                <span class="card-badge" id="badgeWifiSpeed">600 Mbps</span>
+                            </div>
+                        </div>
+                        <div class="gauges-card-row" style="grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));">
+                            <div class="gauge-item" style="padding: 14px; background: rgba(255,255,255,0.02); border-radius: 8px; border: 1px solid var(--border-subtle);">
+                                <span class="gauge-label" style="font-size: 0.8rem; text-transform: uppercase; color: var(--text-muted);">Total Wi-Fi Data</span>
+                                <span id="valWifiTotalData" style="font-size: 1.4rem; font-weight: 700; color: var(--accent-cyan); margin: 6px 0;">--</span>
+                                <span class="gauge-sub-chip" id="valWifiAdapterName">Wi-Fi</span>
+                            </div>
+                            <div class="gauge-item" style="padding: 14px; background: rgba(255,255,255,0.02); border-radius: 8px; border: 1px solid var(--border-subtle);">
+                                <span class="gauge-label" style="font-size: 0.8rem; text-transform: uppercase; color: var(--text-muted);">Downloaded (Recv)</span>
+                                <span id="valWifiRecvData" style="font-size: 1.4rem; font-weight: 700; color: var(--accent-emerald); margin: 6px 0;">--</span>
+                                <span class="gauge-sub-chip" id="valWifiRecvPackets">-- packets</span>
+                            </div>
+                            <div class="gauge-item" style="padding: 14px; background: rgba(255,255,255,0.02); border-radius: 8px; border: 1px solid var(--border-subtle);">
+                                <span class="gauge-label" style="font-size: 0.8rem; text-transform: uppercase; color: var(--text-muted);">Uploaded (Sent)</span>
+                                <span id="valWifiSentData" style="font-size: 1.4rem; font-weight: 700; color: #a855f7; margin: 6px 0;">--</span>
+                                <span class="gauge-sub-chip" id="valWifiSentPackets">-- packets</span>
+                            </div>
+                            <div class="gauge-item" style="padding: 14px; background: rgba(255,255,255,0.02); border-radius: 8px; border: 1px solid var(--border-subtle);">
+                                <span class="gauge-label" style="font-size: 0.8rem; text-transform: uppercase; color: var(--text-muted);">Link Speed & State</span>
+                                <span id="valWifiLinkState" style="font-size: 1.4rem; font-weight: 700; color: var(--accent-cyan); margin: 6px 0;">Active</span>
+                                <span class="gauge-sub-chip" id="valWifiLinkSpeed">600 Mbps</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="card" style="margin-bottom: 20px;">
+                        <div class="card-header">
+                            <span class="card-title">🌐 Active Network Adapters</span>
+                            <span class="card-badge" id="badgeNetTraffic">-- KB/s</span>
+                        </div>
+                        <div id="networkAdaptersList" class="grid-row"></div>
+                    </div>
+                </section>
+
+                <!-- 8. PERIPHERALS & POWER TAB -->
+                <section id="tab-peripherals" class="tab-pane">
+                    <!-- Battery Intelligence Dashboard -->
+                    <div class="card" id="batteryDashboardCard" style="margin-bottom: 20px;">
+                        <div class="card-header">
+                            <span class="card-title">🔋 Battery Intelligence & Health Diagnostics</span>
+                            <div style="display: flex; gap: 8px; align-items: center;">
+                                <span class="card-badge" id="badgeBatteryHealth">Health: --%</span>
+                                <span class="card-badge" id="badgeBatteryStatus">--</span>
+                            </div>
+                        </div>
+
+                        <!-- Upper Battery Meters Row -->
+                        <div class="battery-overview-row">
+                            <!-- State of Charge Box -->
+                            <div class="battery-metric-box">
+                                <div class="battery-box-header">
+                                    <span class="battery-box-label">CURRENT CHARGE LEVEL</span>
+                                    <span class="battery-box-status" id="valBatterySource">Battery Power</span>
+                                </div>
+                                <div class="battery-big-display">
+                                    <span class="battery-icon-large" id="batteryStateIcon">🔋</span>
+                                    <span class="battery-percent-value" id="valBatteryPercent">--%</span>
+                                    <span class="battery-runtime-tag" id="valBatteryRuntime">Calculating runtime...</span>
+                                </div>
+                                <div class="battery-bar-track">
+                                    <div class="battery-bar-fill" id="batteryBarFill" style="width: 0%;"></div>
+                                </div>
+                            </div>
+
+                            <!-- Battery Health & Wear Box -->
+                            <div class="battery-metric-box">
+                                <div class="battery-box-header">
+                                    <span class="battery-box-label">BATTERY HEALTH (SOH)</span>
+                                    <span class="battery-health-tag" id="valBatteryHealthAssessment">Calculating...</span>
+                                </div>
+                                <div class="battery-big-display">
+                                    <span class="battery-icon-large">❤️</span>
+                                    <span class="battery-percent-value" id="valBatteryHealthPct" style="color: var(--accent-emerald);">--%</span>
+                                    <span class="battery-runtime-tag" id="valBatteryWear">Wear Level: --%</span>
+                                </div>
+                                <div class="battery-bar-track">
+                                    <div class="battery-bar-fill health" id="batteryHealthFill" style="width: 0%;"></div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Smart Charging & Battery Conservation Feature Banner -->
+                        <div class="card-notice-banner" id="batteryThresholdBanner" style="margin: 18px 0; padding: 14px 18px; border-radius: 10px; background: rgba(56, 189, 248, 0.07); border: 1px solid rgba(56, 189, 248, 0.22); display: flex; justify-content: space-between; align-items: center;">
+                            <div>
+                                <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 4px;">
+                                    <span style="font-size: 1.2rem;">🛡️</span>
+                                    <span style="font-weight: 700; color: var(--text-primary); font-size: 0.96rem;" id="valThresholdFeatureName">Smart Charging & Battery Conservation</span>
+                                    <span class="card-badge" id="badgeThresholdSupported" style="background: rgba(16, 185, 129, 0.2); color: #34d399;">Supported</span>
+                                </div>
+                                <div id="valThresholdDetails" style="font-size: 0.83rem; color: var(--text-muted); margin-left: 28px;">Checking hardware smart charging limits and conservation mode...</div>
+                            </div>
+                        </div>
+
+                        <!-- 3-Column Detailed Battery Specifications Grid -->
+                        <div class="battery-specs-grid">
+                            <!-- Column 1: Hardware Identity -->
+                            <div class="battery-spec-column">
+                                <div class="battery-column-title">🏷️ Cell Identity & Chemistry</div>
+                                <div class="spec-list">
+                                    <div class="spec-row">
+                                        <span class="spec-label">Manufacturer</span>
+                                        <span class="spec-val" id="valBatManufacturer">--</span>
+                                    </div>
+                                    <div class="spec-row">
+                                        <span class="spec-label">Device / Model</span>
+                                        <span class="spec-val" id="valBatDeviceName">--</span>
+                                    </div>
+                                    <div class="spec-row">
+                                        <span class="spec-label">Serial Number</span>
+                                        <span class="spec-val" id="valBatSerial">--</span>
+                                    </div>
+                                    <div class="spec-row">
+                                        <span class="spec-label">Unique Hardware ID</span>
+                                        <span class="spec-val" id="valBatUniqueId">--</span>
+                                    </div>
+                                    <div class="spec-row">
+                                        <span class="spec-label">Cell Chemistry</span>
+                                        <span class="spec-val" id="valBatChemistry">Lithium-Ion</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Column 2: Capacity & Electrical -->
+                            <div class="battery-spec-column">
+                                <div class="battery-column-title">⚡ Capacity & Electrical Telemetry</div>
+                                <div class="spec-list">
+                                    <div class="spec-row">
+                                        <span class="spec-label">Design Capacity</span>
+                                        <span class="spec-val" id="valBatDesignCap">-- mWh</span>
+                                    </div>
+                                    <div class="spec-row">
+                                        <span class="spec-label">Full Charge Capacity</span>
+                                        <span class="spec-val" id="valBatFullCap">-- mWh</span>
+                                    </div>
+                                    <div class="spec-row">
+                                        <span class="spec-label">Remaining Capacity</span>
+                                        <span class="spec-val" id="valBatRemainingCap">-- mWh</span>
+                                    </div>
+                                    <div class="spec-row">
+                                        <span class="spec-label">Terminal Voltage</span>
+                                        <span class="spec-val" id="valBatVoltage">-- V</span>
+                                    </div>
+                                    <div class="spec-row">
+                                        <span class="spec-label">Design Voltage</span>
+                                        <span class="spec-val" id="valBatDesignVoltage">-- V</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Column 3: Lifecycle, Wear & Dates -->
+                            <div class="battery-spec-column">
+                                <div class="battery-column-title">📅 Lifecycle, Cycles & Thermals</div>
+                                <div class="spec-list">
+                                    <div class="spec-row">
+                                        <span class="spec-label">Cycle Count</span>
+                                        <span class="spec-val" id="valBatCycleCount" style="color: var(--accent-cyan); font-weight: 700;">--</span>
+                                    </div>
+                                    <div class="spec-row">
+                                        <span class="spec-label">Battery Temperature</span>
+                                        <span class="spec-val" id="valBatTemp">--</span>
+                                    </div>
+                                    <div class="spec-row">
+                                        <span class="spec-label">Manufacture Date</span>
+                                        <span class="spec-val" id="valBatManufactureDate">--</span>
+                                    </div>
+                                    <div class="spec-row">
+                                        <span class="spec-label">First Use / Install Date</span>
+                                        <span class="spec-val" id="valBatFirstUseDate">--</span>
+                                    </div>
+                                    <div class="spec-row">
+                                        <span class="spec-label">Status Details</span>
+                                        <span class="spec-val" id="valBatStatusDesc">--</span>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="grid-row">
+                        <div class="card">
+                            <div class="card-header">
+                                <span class="card-title">🔊 Audio Devices & Controllers</span>
+                            </div>
+                            <div id="audioDevicesList" class="spec-list"></div>
+                        </div>
+
+                        <div class="card">
+                            <div class="card-header">
+                                <span class="card-title">🔌 Connected USB Devices</span>
+                            </div>
+                            <div id="usbDevicesList" class="grid-row" style="margin-top: 10px;"></div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- 9. ABOUT TAB -->
+                <section id="tab-about" class="tab-pane">
+                    <div class="card about-hero-card">
+                        <div class="about-hero-content">
+                            <div class="about-logo-frame">
+                                <img src="assets/icon.png" alt="SystemDetails Logo" class="about-app-icon">
+                            </div>
+                            <div class="about-hero-text">
+                                <h2 class="about-app-title">SystemDetails</h2>
+                                <p class="about-app-tagline">A simple and user-friendly system information utility for Windows.</p>
+                            </div>
+                        </div>
+                        <p class="about-app-description">
+                            SystemDetails provides an easy-to-understand overview of your PC's hardware and software without overwhelming you with unnecessary technical details.
+                        </p>
+                    </div>
+
+                    <div class="card" style="margin-top: 18px;">
+                        <div class="card-header">
+                            <span class="card-title">📖 Open Source</span>
+                            <span class="card-badge" style="background: rgba(5, 150, 105, 0.1); color: var(--accent-emerald); font-weight: 700;">Free & Open</span>
+                        </div>
+                        <p class="about-section-body">
+                            SystemDetails is free and open source software released under the MIT License.
+                        </p>
+                    </div>
+
+                    <div class="card" style="margin-top: 18px;">
+                        <div class="card-header">
+                            <span class="card-title">⚖️ Third-Party Trademarks</span>
+                            <span class="card-badge" style="background: rgba(2, 132, 199, 0.1); color: var(--accent-cyan); font-weight: 700;">Notice & Disclaimer</span>
+                        </div>
+                        <p class="about-section-body">
+                            All third-party names, trademarks, and logos displayed in this application belong to their respective owners and are used for identification and informational purposes only. SystemDetails is not affiliated with, sponsored by, or endorsed by any manufacturer displayed in the application.
+                        </p>
+                    </div>
+
+                    <div class="card about-footer-card" style="margin-top: 18px; text-align: center;">
+                        <div class="about-nav-links">
+                            <a href="https://github.com/Mithun-S-0071/System-Details.git" class="about-link" id="linkGithub" target="_blank" title="Visit GitHub Repository">GitHub</a>
+                            <span class="about-link-sep">·</span>
+                            <a href="javascript:void(0)" class="about-link disabled-link" id="linkLicenses" title="Licenses coming soon">Licenses</a>
+                            <span class="about-link-sep">·</span>
+                            <a href="javascript:void(0)" class="about-link disabled-link" id="linkReportIssue" title="Issue reporting coming soon">Report an Issue</a>
+                        </div>
+                    </div>
+                </section>
+            </main>
+        </div>
+    </div>
+
+    <!-- Scripts -->
+    <script src="js/logo-mapper.js"></script>
+    <script src="js/gauges.js"></script>
+    <script src="js/app.js"></script>
+</body>
+</html>

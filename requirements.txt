@@ -1,0 +1,5 @@
+# SystemDetails - Python Telemetry Engine Dependencies
+# Compatible with Python 3.8+ on Windows 7, 8, 8.1, 10, and 11
+psutil>=5.8.0
+wmi>=1.5.1
+pywin32>=300

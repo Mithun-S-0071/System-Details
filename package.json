@@ -1,0 +1,70 @@
+{
+  "name": "system-details-dashboard",
+  "version": "1.0.0",
+  "description": "Windows 7 Compatible System Details, Thermals & SMART Telemetry Dashboard",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron .",
+    "build": "powershell -ExecutionPolicy Bypass -File .\\build_portable.ps1",
+    "build:portable": "powershell -ExecutionPolicy Bypass -File .\\build_portable.ps1"
+  },
+  "build": {
+    "appId": "com.antigravity.systemdetails",
+    "productName": "SystemDetails",
+    "directories": {
+      "output": "output"
+    },
+    "win": {
+      "icon": "build/icon.ico",
+      "requestedExecutionLevel": "highestAvailable",
+      "signAndEditExecutable": false,
+      "publisherName": "Mithun-S-0071",
+      "legalTrademarks": "Mithun-S-0071",
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "portable": {
+      "requestExecutionLevel": "highest",
+      "artifactName": "SystemDetails_v2.exe",
+      "splashImage": "build/splash.bmp"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "src/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "backend",
+        "to": "backend"
+      },
+      {
+        "from": "python",
+        "to": "python"
+      }
+    ]
+  },
+  "keywords": [
+    "system-information",
+    "electron",
+    "windows-7",
+    "smart-data",
+    "hardware-monitor",
+    "ssd-hdd-detection",
+    "bios"
+  ],
+  "author": "Mithun-S-0071",
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "22.3.27",
+    "electron-builder": "^24.13.3",
+    "rcedit": "^4.0.1"
+  }
+}

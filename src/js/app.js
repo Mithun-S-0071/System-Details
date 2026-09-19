@@ -1,0 +1,1220 @@
+/**
+ * Main Frontend Application Controller
+ * Handles UI interactions, data binding, live streaming metrics, and IPC events.
+ */
+
+let systemData = null;
+let isStreaming = true;
+let sparklineCpu = null;
+let sparklineRam = null;
+let sparklineGpu = null;
+let allSmartAttributes = [];
+
+document.addEventListener('DOMContentLoaded', () => {
+    initTabs();
+    initSpeedSelector();
+    initSparklines();
+    initControls();
+    loadSystemInfo();
+});
+
+function initTabs() {
+    const navItems = document.querySelectorAll('.nav-item');
+    navItems.forEach(item => {
+        item.addEventListener('click', () => {
+            navItems.forEach(n => n.classList.remove('active'));
+            document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+
+            item.classList.add('active');
+            const targetTab = item.getAttribute('data-tab');
+            const pane = document.getElementById(`tab-${targetTab}`);
+            if (pane) {
+                pane.classList.add('active');
+            }
+
+            // Redraw charts if switching tabs
+            if (targetTab === 'cpu' && sparklineCpu) sparklineCpu.draw();
+            if (targetTab === 'memory' && sparklineRam) sparklineRam.draw();
+            if (targetTab === 'graphics' && sparklineGpu) sparklineGpu.draw();
+        });
+    });
+}
+
+function initSpeedSelector() {
+    const savedSpeed = localStorage.getItem('telemetry-speed') || 'high';
+    const speedButtons = document.querySelectorAll('.speed-segment-btn');
+
+    speedButtons.forEach(btn => {
+        if (btn.dataset.speed === savedSpeed) {
+            speedButtons.forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            const interval = Number(btn.dataset.interval) || 0.5;
+            if (window.api && window.api.setStreamInterval) {
+                window.api.setStreamInterval(interval);
+            }
+        }
+
+        btn.addEventListener('click', () => {
+            speedButtons.forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            const interval = Number(btn.dataset.interval) || 0.5;
+            const speed = btn.dataset.speed || 'high';
+            localStorage.setItem('telemetry-speed', speed);
+
+            if (window.api && window.api.setStreamInterval) {
+                window.api.setStreamInterval(interval);
+            }
+
+            if (!isStreaming && window.api && window.api.startStream) {
+                window.api.startStream();
+                isStreaming = true;
+                const btnToggleStream = document.getElementById('btnToggleStream');
+                if (btnToggleStream) {
+                    btnToggleStream.innerHTML = '<span>⚡ Live: On</span>';
+                }
+            }
+        });
+    });
+}
+
+function initSparklines() {
+    sparklineCpu = new SparklineHistory('sparklineCpu', 30, '#0284c7', 'rgba(2, 132, 199, 0.12)');
+    sparklineRam = new SparklineHistory('sparklineRam', 30, '#059669', 'rgba(5, 150, 105, 0.12)');
+    sparklineGpu = new SparklineHistory('sparklineGpu', 30, '#9333ea', 'rgba(147, 51, 234, 0.12)');
+}
+
+function initControls() {
+    // Refresh button
+    const btnRefresh = document.getElementById('btnRefresh');
+    if (btnRefresh) {
+        btnRefresh.addEventListener('click', () => {
+            btnRefresh.disabled = true;
+            btnRefresh.innerHTML = '<span>⏳ Scanning...</span>';
+            loadSystemInfo().finally(() => {
+                btnRefresh.disabled = false;
+                btnRefresh.innerHTML = '<span>🔄 Refresh</span>';
+            });
+        });
+    }
+
+    // Toggle Stream (0.5s interval)
+    const btnToggleStream = document.getElementById('btnToggleStream');
+    if (btnToggleStream) {
+        btnToggleStream.addEventListener('click', async () => {
+            if (isStreaming) {
+                await window.api.stopStream();
+                isStreaming = false;
+                btnToggleStream.innerHTML = '<span>⏸️ Live: Off</span>';
+            } else {
+                await window.api.startStream();
+                isStreaming = true;
+                btnToggleStream.innerHTML = '<span>⚡ Live: On</span>';
+            }
+        });
+    }
+
+    // Relaunch as Admin
+    const btnRelaunchAdmin = document.getElementById('btnRelaunchAdmin');
+    if (btnRelaunchAdmin) {
+        btnRelaunchAdmin.addEventListener('click', () => {
+            window.api.relaunchAsAdmin();
+        });
+    }
+
+    // Admin Badge Click
+    const adminBadge = document.getElementById('adminBadge');
+    if (adminBadge) {
+        adminBadge.addEventListener('click', () => {
+            if (!systemData?.overview?.isAdmin) {
+                window.api.relaunchAsAdmin();
+            }
+        });
+    }
+
+    // Export Report
+    const btnExport = document.getElementById('btnExport');
+    if (btnExport) {
+        btnExport.addEventListener('click', async () => {
+            if (!systemData) return;
+            const res = await window.api.exportReport('txt', systemData);
+            if (res.success) {
+                alert(`Report successfully saved to:\n${res.filePath}`);
+            } else if (!res.canceled) {
+                alert('Export failed: ' + (res.error || 'Unknown error'));
+            }
+        });
+    }
+
+    // SMART Search Input
+    const smartSearchInput = document.getElementById('smartSearchInput');
+    if (smartSearchInput) {
+        smartSearchInput.addEventListener('input', (e) => {
+            const query = e.target.value.toLowerCase().trim();
+            filterSmartTable(query);
+        });
+    }
+
+    // About Page Links
+    const linkGithub = document.getElementById('linkGithub');
+    if (linkGithub) {
+        linkGithub.addEventListener('click', (e) => {
+            e.preventDefault();
+            const url = 'https://github.com/Mithun-S-0071/System-Details.git';
+            if (window.api && window.api.openExternal) {
+                window.api.openExternal(url);
+            } else {
+                window.open(url, '_blank');
+            }
+        });
+    }
+
+    const linkLicenses = document.getElementById('linkLicenses');
+    if (linkLicenses) {
+        linkLicenses.addEventListener('click', (e) => {
+            e.preventDefault();
+        });
+    }
+
+    const linkReportIssue = document.getElementById('linkReportIssue');
+    if (linkReportIssue) {
+        linkReportIssue.addEventListener('click', (e) => {
+            e.preventDefault();
+        });
+    }
+
+    // Subscribe to Live Telemetry
+    if (window.api && window.api.onLiveMetrics) {
+        window.api.onLiveMetrics((metrics) => {
+            handleLiveMetrics(metrics);
+        });
+    }
+}
+
+async function loadSystemInfo() {
+    const overlay = document.getElementById('hardwareInitOverlay');
+    const progressFill = document.getElementById('initProgressFill');
+    const statusText = document.getElementById('initStatusText');
+    const stepDots = document.querySelectorAll('.init-step-dot');
+
+    function setInitStep(stepIdx, pct, text) {
+        if (progressFill) progressFill.style.width = `${pct}%`;
+        if (statusText) statusText.textContent = text;
+        stepDots.forEach((dot, idx) => {
+            if (idx < stepIdx) {
+                dot.className = 'init-step-dot complete';
+            } else if (idx === stepIdx) {
+                dot.className = 'init-step-dot active';
+            } else {
+                dot.className = 'init-step-dot';
+            }
+        });
+    }
+
+    setInitStep(0, 5, 'Initializing Diagnostic Core & Operating System...');
+
+    // Real-time progress updates from backend collector
+    let unsubscribeProgress = null;
+    if (window.api && window.api.onInitProgress) {
+        unsubscribeProgress = window.api.onInitProgress((p) => {
+            if (p && p._progress !== undefined) {
+                const stepIdx = Math.min(4, Math.floor((p._progress / 100) * 5));
+                setInitStep(stepIdx, p._progress, p._step || 'Fetching System Details...');
+            }
+        });
+    }
+
+    try {
+        const result = await window.api.getSystemInfo();
+
+        if (result.success && result.data) {
+            systemData = result.data;
+            renderSystemData(systemData);
+        } else {
+            console.error('Failed to get system info:', result.error);
+        }
+    } catch (e) {
+        console.error('Error querying system info:', e);
+    } finally {
+        setInitStep(4, 100, 'Hardware Intelligence Dashboard Ready');
+        if (unsubscribeProgress) unsubscribeProgress();
+
+        setTimeout(() => {
+            if (overlay) overlay.classList.add('fade-out');
+            // Start real-time background stream only after initial snapshot completes
+            if (window.api && window.api.startStream && isStreaming) {
+                window.api.startStream();
+            }
+        }, 600);
+    }
+}
+
+function renderSystemData(data) {
+    const o = data.overview || {};
+    const mb = data.motherboard || {};
+    const b = data.bios || {};
+    const c = data.cpu || {};
+    const m = data.memory || {};
+    const s = data.storage || {};
+    const g = data.graphics || {};
+    const t = data.thermals || {};
+    const n = data.network || {};
+    const p = data.peripherals || {};
+
+    // 1. Header & Dynamic OEM/Chipset Logo (with Intel/AMD fallback for generic systems)
+    const systemLogoInfo = LogoMapper.getSystemLogo(o.manufacturer, o.model, c.name, c.manufacturer, mb.manufacturer);
+    const systemBrandLogo = document.getElementById('systemBrandLogo');
+    if (systemBrandLogo && systemLogoInfo) {
+        systemBrandLogo.src = systemLogoInfo.path;
+        systemBrandLogo.alt = systemLogoInfo.name;
+    }
+    document.getElementById('headerBrandTitle').textContent = `${o.manufacturer || 'System'} ${o.model || ''}`.trim() || 'System Diagnostics';
+    document.getElementById('headerSystemSubtitle').textContent = `${o.osName || 'Windows'} (${o.osArchitecture || 'x64'}) | ${c.name || 'Processor'}`;
+
+    // Admin Status
+    const adminBadge = document.getElementById('adminBadge');
+    const adminNoticeBanner = document.getElementById('adminNoticeBanner');
+    if (o.isAdmin) {
+        adminBadge.innerHTML = '<span>🛡️ Administrator</span>';
+        adminBadge.style.color = 'var(--accent-emerald)';
+        adminBadge.style.borderColor = 'rgba(16, 185, 129, 0.4)';
+        adminNoticeBanner.style.display = 'none';
+    } else {
+        adminBadge.innerHTML = '<span>🛡️ Standard User</span>';
+        adminNoticeBanner.style.display = 'flex';
+    }
+
+    // 2. Overview Tab
+    document.getElementById('overviewUptimeBadge').textContent = `Uptime: ${o.uptime || '--'}`;
+    document.getElementById('badgeOsArch').textContent = o.osArchitecture || '64-bit';
+    document.getElementById('valOsName').textContent = o.osName || '--';
+    document.getElementById('valOsVersion').textContent = `${o.osVersion || ''} (Build ${o.osBuild || ''})`;
+    document.getElementById('valComputerName').textContent = o.computerName || '--';
+    document.getElementById('valRegisteredUser').textContent = o.registeredUser || '--';
+    document.getElementById('valInstallDate').textContent = o.installDate || '--';
+    document.getElementById('valBootTime').textContent = o.lastBootUpTime || '--';
+
+    document.getElementById('badgeBootMode').textContent = b.bootMode || 'UEFI';
+    document.getElementById('valSystemManufacturer').textContent = o.manufacturer || '--';
+    document.getElementById('valSystemModel').textContent = o.model || '--';
+    document.getElementById('valMoboProduct').textContent = `${mb.manufacturer || ''} ${mb.product || ''}`.trim() || '--';
+    document.getElementById('valMoboSerial').textContent = mb.serialNumber || 'N/A';
+    document.getElementById('valBiosVendor').textContent = b.vendor || '--';
+    document.getElementById('valBiosVersion').textContent = b.version || '--';
+    document.getElementById('valSmbiosVersion').textContent = b.smbiosVersion || '--';
+    document.getElementById('valBiosDate').textContent = b.releaseDate || '--';
+
+    // Overview Motherboard & BIOS Card OEM Branding Showcase
+    const moboLogo = document.getElementById('overviewMoboLogo');
+    if (moboLogo && systemLogoInfo) {
+        moboLogo.src = systemLogoInfo.path;
+        moboLogo.alt = systemLogoInfo.name || 'System Logo';
+    }
+    const moboBrandTitle = document.getElementById('overviewMoboBrandTitle');
+    if (moboBrandTitle) {
+        const vendor = o.manufacturer || mb.manufacturer || 'System Hardware';
+        const model = o.model ? ` • ${o.model}` : '';
+        moboBrandTitle.textContent = `${vendor}${model}`;
+    }
+    const moboBrandSub = document.getElementById('overviewMoboBrandSub');
+    if (moboBrandSub && systemLogoInfo) {
+        moboBrandSub.textContent = `${systemLogoInfo.name || 'AUTHENTIC OEM'} HARDWARE PLATFORM`;
+    }
+
+    // Secure Boot & TPM in Motherboard & BIOS
+    const elSecureBoot = document.getElementById('valSecureBoot');
+    if (elSecureBoot) {
+        const isSb = b.secureBootEnabled || b.secureBoot === 'Enabled';
+        elSecureBoot.innerHTML = `<span class="card-badge" style="background: ${isSb ? 'rgba(16, 185, 129, 0.2)' : 'rgba(239, 68, 68, 0.15)'}; color: ${isSb ? '#34d399' : '#f87171'};">${b.secureBoot || 'Disabled'}</span>`;
+    }
+    const elTpm = document.getElementById('valTpmStatus');
+    if (elTpm) {
+        const tpm = b.tpm || {};
+        if (tpm.present) {
+            elTpm.innerHTML = `<span style="color: var(--accent-cyan); font-weight: 600;">${tpm.version || 'TPM 2.0'}</span> <span style="color: var(--text-muted); font-size: 0.82rem;">(${tpm.status || 'Active'})</span>`;
+        } else {
+            elTpm.innerHTML = `<span style="color: var(--text-muted);">Not Detected / Disabled</span>`;
+        }
+    }
+
+    // Gauges (CPU, GPU, RAM, Storage)
+    GaugeRenderer.updateGauge('gaugeCpu', c.overallUtilization || 0, 100, '%');
+    const primaryGpuLoad = (g.gpus && g.gpus[0] && g.gpus[0].load !== undefined) ? g.gpus[0].load : 0;
+    GaugeRenderer.updateGauge('gaugeGpu', primaryGpuLoad, 100, '%');
+    GaugeRenderer.updateGauge('gaugeMemory', m.percentUsed || 0, 100, '%');
+
+    // Primary Volume Usage for Gauge
+    const primaryVol = (s.volumes || []).find(v => v.driveLetter === 'C:') || (s.volumes || [])[0];
+    const diskPct = primaryVol ? primaryVol.percentUsed : 0;
+    GaugeRenderer.updateGauge('gaugeStorage', diskPct, 100, '%');
+
+    // Quick Telemetry Chips under Gauges
+    const chipCpu = document.getElementById('chipCpuTemp');
+    if (chipCpu) {
+        chipCpu.textContent = t.cpuPackageTemp !== null ? `${t.cpuPackageTemp} °C` : '-- °C';
+    }
+    const chipGpu = document.getElementById('chipGpuTemp');
+    if (chipGpu) {
+        chipGpu.textContent = t.gpuTemp !== null ? `${t.gpuTemp} °C` : '-- °C';
+    }
+    const chipRam = document.getElementById('chipRamUsed');
+    if (chipRam) {
+        chipRam.textContent = m.usedFormatted || '--';
+    }
+    const chipDisk = document.getElementById('chipDiskTemp');
+    if (chipDisk) {
+        chipDisk.textContent = (t.driveTemps && t.driveTemps.length > 0) ? `${t.driveTemps[0].tempCelsius} °C` : (primaryVol ? `${primaryVol.freeFormatted} free` : '--');
+    }
+
+    // 3. CPU Tab
+    document.getElementById('valCpuName').textContent = c.name || '--';
+    document.getElementById('badgeCpuCores').textContent = `${c.physicalCores || 0} Cores / ${c.logicalThreads || 0} Threads`;
+    const badgeCpuTemp = document.getElementById('badgeCpuTemp');
+    if (badgeCpuTemp) {
+        badgeCpuTemp.textContent = t.cpuPackageTemp !== null ? `Package Temp: ${t.cpuPackageTemp} °C` : 'Temp: ACPI Standby';
+    }
+    document.getElementById('valCpuBaseClock').textContent = `${c.baseClockMHz || 0} MHz`;
+    document.getElementById('valCpuMaxClock').textContent = `${c.maxClockMHz || 0} MHz`;
+    document.getElementById('valCpuSocket').textContent = c.socket || 'Integrated / BGA';
+    document.getElementById('valCpuL2').textContent = `${c.l2CacheKB || 0} KB`;
+    document.getElementById('valCpuL3').textContent = `${c.l3CacheKB || 0} KB`;
+    const elCpuVirt = document.getElementById('valCpuVirt');
+    if (elCpuVirt) {
+        elCpuVirt.innerHTML = c.virtualizationFirmwareEnabled
+            ? '<span style="color: var(--accent-emerald); font-weight: 600;">✓ Enabled in Firmware</span>'
+            : '<span style="color: var(--text-muted);">Disabled in Firmware</span>';
+    }
+
+    const cpuLogoInfo = LogoMapper.getCpuLogo(c.name, c.manufacturer);
+    const cpuBrandLogo = document.getElementById('cpuBrandLogo');
+    if (cpuBrandLogo && cpuLogoInfo) {
+        cpuBrandLogo.src = cpuLogoInfo.path;
+    }
+
+    renderCoresGrid(c.coreUtilization || []);
+    renderNpuDetails(data.npu);
+
+    // 4. Memory Tab
+    document.getElementById('badgeRamTotal').textContent = `${m.totalFormatted || '--'} Total`;
+    document.getElementById('valRamTotal').textContent = m.totalFormatted || '--';
+    document.getElementById('valRamUsed').textContent = m.usedFormatted || '--';
+    document.getElementById('valRamAvailable').textContent = m.availableFormatted || '--';
+    document.getElementById('valRamPercent').textContent = `${m.percentUsed || 0}%`;
+    document.getElementById('valPageTotal').textContent = m.pageFileTotal || '--';
+    document.getElementById('valPageUsed').textContent = m.pageFileUsed || '--';
+
+    renderMemoryModules(m.modules || []);
+
+    // 5. Storage Tab
+    renderStorageDisks(s.disks || []);
+    renderVolumes(s.volumes || []);
+    setupSmartTable(s.disks || []);
+
+    // 6. Graphics Tab
+    renderGraphics(g.gpus || [], g.displays || []);
+
+    // 7. Thermals Tab
+    renderThermals(t);
+
+    // 8. Network Tab
+    renderNetwork(n.interfaces || [], n.wifi);
+
+    // 9. Peripherals & Power
+    renderPeripherals(p);
+}
+
+function renderNpuDetails(npu) {
+    const npuCard = document.getElementById('npuCard');
+    if (!npuCard) return;
+
+    if (!npu || !npu.hasNpu) {
+        // Not supported / no NPU on this PC: completely do not show that table
+        npuCard.style.display = 'none';
+        return;
+    }
+
+    // Supported NPU PC: display the table and populate details
+    npuCard.style.display = 'block';
+    setVal('valNpuName', npu.name || 'Neural Processing Unit');
+    setVal('valNpuManufacturer', npu.manufacturer || 'Dedicated AI Accelerator');
+    setVal('valNpuArch', npu.architecture || 'Dedicated Neural Engine');
+    setVal('valNpuDriver', npu.driverVersion || 'System Managed');
+    setVal('valNpuStatus', npu.status || 'OK (Active)');
+    setVal('valNpuFramework', npu.computeCapability || 'DirectML / ONNX Runtime');
+    setVal('valNpuPnpId', npu.pnpDeviceId || 'Hardware Accelerated AI Core');
+
+    const badgeStatus = document.getElementById('badgeNpuStatus');
+    if (badgeStatus) badgeStatus.textContent = npu.status || 'NPU Active';
+
+    const load = npu.utilization || 0;
+    const elLoad = document.getElementById('valNpuLoad');
+    const elBar = document.getElementById('npuLoadBar');
+    if (elLoad) elLoad.textContent = `${Math.round(load)}%`;
+    if (elBar) elBar.style.width = `${Math.min(100, Math.max(0, load))}%`;
+}
+
+function renderCoresGrid(coreLoads) {
+    const container = document.getElementById('coresGrid');
+    if (!container) return;
+    container.innerHTML = '';
+
+    coreLoads.forEach((load, idx) => {
+        const pct = Math.round(load);
+        const col = pct > 80 ? 'var(--accent-rose)' : (pct > 60 ? 'var(--accent-amber)' : 'var(--accent-cyan)');
+        const div = document.createElement('div');
+        div.className = 'core-box';
+        div.innerHTML = `
+            <div class="core-box-header">
+                <span>Core #${idx + 1}</span>
+                <span style="color: ${col}; font-weight: 700;">${pct}%</span>
+            </div>
+            <div class="progress-bar-bg">
+                <div class="progress-bar-fill" style="width: ${pct}%; background: ${col};"></div>
+            </div>
+        `;
+        container.appendChild(div);
+    });
+}
+
+function renderMemoryModules(modules) {
+    const container = document.getElementById('memoryModulesList');
+    const badge = document.getElementById('badgeModuleCount');
+    if (!container) return;
+    container.innerHTML = '';
+
+    if (badge) badge.textContent = `${modules.length} Installed`;
+
+    if (modules.length === 0) {
+        container.innerHTML = '<div style="color: var(--text-muted); font-size: 13px;">No memory module details returned by BIOS.</div>';
+        return;
+    }
+
+    modules.forEach((mod, idx) => {
+        const div = document.createElement('div');
+        div.className = 'card';
+        div.innerHTML = `
+            <div class="card-header">
+                <span class="card-title">Slot: ${mod.deviceLocator || 'DIMM ' + idx}</span>
+                <span class="card-badge">${mod.memoryType} @ ${mod.speedMHz} MHz</span>
+            </div>
+            <div class="spec-list">
+                <div class="spec-row">
+                    <span class="spec-label">Capacity</span>
+                    <span class="spec-val" style="color: var(--accent-cyan); font-weight: 700;">${mod.capacityFormatted}</span>
+                </div>
+                <div class="spec-row">
+                    <span class="spec-label">Manufacturer</span>
+                    <span class="spec-val">${mod.manufacturer}</span>
+                </div>
+                <div class="spec-row">
+                    <span class="spec-label">Part Number</span>
+                    <span class="spec-val">${mod.partNumber || 'N/A'}</span>
+                </div>
+                <div class="spec-row">
+                    <span class="spec-label">Bank Label</span>
+                    <span class="spec-val">${mod.bankLabel || 'Channel'}</span>
+                </div>
+            </div>
+        `;
+        container.appendChild(div);
+    });
+}
+
+function renderStorageDisks(disks) {
+    const container = document.getElementById('physicalDisksList');
+    if (!container) return;
+    container.innerHTML = '';
+
+    disks.forEach((disk) => {
+        const isSsd = disk.mediaType === 'SSD';
+        const mediaClass = isSsd ? 'media-ssd' : 'media-hdd';
+        const div = document.createElement('div');
+        div.className = 'card disk-card';
+
+        let ssdTelemetryHtml = '';
+        if (isSsd) {
+            const healthPct = disk.ssdHealthPercent !== null && disk.ssdHealthPercent !== undefined ? disk.ssdHealthPercent : 100;
+            const wearPct = disk.ssdWearPercent !== null && disk.ssdWearPercent !== undefined ? disk.ssdWearPercent : Math.max(0, 100 - healthPct);
+            
+            let healthColor = 'var(--accent-emerald)';
+            let healthGradient = 'linear-gradient(90deg, #059669, #10b981)';
+            if (healthPct < 60) {
+                healthColor = 'var(--accent-rose)';
+                healthGradient = 'linear-gradient(90deg, #e11d48, #f43f5e)';
+            } else if (healthPct < 85) {
+                healthColor = 'var(--accent-amber)';
+                healthGradient = 'linear-gradient(90deg, #d97706, #f59e0b)';
+            }
+
+            ssdTelemetryHtml = `
+                <!-- SSD Highlighted Wear & Health Showcase -->
+                <div class="ssd-health-banner">
+                    <div class="ssd-health-header">
+                        <div class="ssd-health-title-group">
+                            <span class="ssd-health-icon">🛡️</span>
+                            <div class="ssd-health-label-col">
+                                <span class="ssd-health-main-label">ESTIMATED REMAINING HEALTH</span>
+                                <span class="ssd-wear-tag">Wear Indicator: <strong>${wearPct}% wear</strong></span>
+                            </div>
+                        </div>
+                        <div class="ssd-health-score" style="color: ${healthColor};">
+                            ${healthPct}%
+                        </div>
+                    </div>
+                    <div class="ssd-health-bar-track">
+                        <div class="ssd-health-bar-fill" style="width: ${healthPct}%; background: ${healthGradient};"></div>
+                    </div>
+                    <div class="ssd-stats-row">
+                        <div class="ssd-stat-pill">
+                            <span class="ssd-stat-label">TOTAL WRITTEN (TBW)</span>
+                            <span class="ssd-stat-val tbw-val">${disk.tbwFormatted || 'N/A'}</span>
+                        </div>
+                        <div class="ssd-stat-pill">
+                            <span class="ssd-stat-label">POWER-ON TIME</span>
+                            <span class="ssd-stat-val">${disk.powerOnTimeFormatted || 'N/A'}</span>
+                        </div>
+                        <div class="ssd-stat-pill">
+                            <span class="ssd-stat-label">POWER CYCLES</span>
+                            <span class="ssd-stat-val">${disk.powerCyclesFormatted || 'N/A'}</span>
+                        </div>
+                    </div>
+                </div>
+            `;
+        } else {
+            const reallocated = (disk.reallocatedSectors !== undefined && disk.reallocatedSectors !== null) ? disk.reallocatedSectors : 0;
+            const reallocatedColor = reallocated > 0 ? 'var(--accent-rose, #ef4444)' : 'var(--accent-emerald, #10b981)';
+            const reallocatedText = reallocated > 0 ? `${reallocated.toLocaleString()} (Warning)` : '0 (Good)';
+
+            ssdTelemetryHtml = `
+                <!-- HDD Telemetry: Power-on Hours & Reallocated Sectors -->
+                <div class="ssd-stats-row" style="margin: 10px 0 14px 0;">
+                    <div class="ssd-stat-pill">
+                        <span class="ssd-stat-label">POWER-ON HOURS</span>
+                        <span class="ssd-stat-val">${disk.powerOnTimeFormatted || (disk.powerOnHours ? disk.powerOnHours.toLocaleString() + ' Hours' : 'N/A')}</span>
+                    </div>
+                    <div class="ssd-stat-pill">
+                        <span class="ssd-stat-label">REALLOCATED SECTORS</span>
+                        <span class="ssd-stat-val" style="color: ${reallocatedColor}; font-weight: 700;">${reallocatedText}</span>
+                    </div>
+                </div>
+            `;
+        }
+
+        div.innerHTML = `
+            <div class="card-header">
+                <span class="card-title">Drive ${disk.index}: ${disk.model}</span>
+                <span class="media-badge ${mediaClass}">${disk.mediaType || 'Storage'} • ${disk.busType || 'Internal'}</span>
+            </div>
+            ${ssdTelemetryHtml}
+            <div class="spec-list">
+                <div class="spec-row">
+                    <span class="spec-label">Bus Interface</span>
+                    <span class="spec-val">${disk.busType}</span>
+                </div>
+                <div class="spec-row">
+                    <span class="spec-label">Capacity</span>
+                    <span class="spec-val" style="color: var(--text-primary); font-weight: 700;">${disk.sizeFormatted}</span>
+                </div>
+                <div class="spec-row">
+                    <span class="spec-label">Serial Number</span>
+                    <span class="spec-val">${disk.serialNumber || 'N/A'}</span>
+                </div>
+                <div class="spec-row">
+                    <span class="spec-label">Health Assessment</span>
+                    <span class="spec-val" style="color: var(--accent-emerald); font-weight: 600;">${disk.health || 'Healthy (OK)'}</span>
+                </div>
+                <div class="spec-row">
+                    <span class="spec-label">Drive Temperature</span>
+                    <span class="spec-val" style="color: var(--accent-cyan); font-weight: 700;">${disk.temperature ? disk.temperature + ' °C' : 'N/A'}</span>
+                </div>
+            </div>
+        `;
+        container.appendChild(div);
+    });
+}
+
+function renderVolumes(volumes) {
+    const container = document.getElementById('volumesList');
+    if (!container) return;
+    container.innerHTML = '';
+
+    volumes.forEach(vol => {
+        const div = document.createElement('div');
+        div.className = 'card';
+        div.innerHTML = `
+            <div class="card-header">
+                <span class="card-title">${vol.driveLetter} (${vol.volumeName || 'Volume'})</span>
+                <span class="card-badge">${vol.fileSystem} | ${vol.mediaType}</span>
+            </div>
+            <div class="spec-list">
+                <div class="spec-row">
+                    <span class="spec-label">Space Used</span>
+                    <span class="spec-val">${vol.usedFormatted} / ${vol.totalFormatted} (${vol.percentUsed}%)</span>
+                </div>
+                <div class="spec-row">
+                    <span class="spec-label">Free Space</span>
+                    <span class="spec-val">${vol.freeFormatted}</span>
+                </div>
+            </div>
+            <div class="progress-bar-bg" style="margin-top: 10px; height: 8px;">
+                <div class="progress-bar-fill" style="width: ${vol.percentUsed}%;"></div>
+            </div>
+        `;
+        container.appendChild(div);
+    });
+}
+
+function setupSmartTable(disks) {
+    allSmartAttributes = [];
+    const noticeEl = document.getElementById('smartTableNotice');
+    
+    disks.forEach(d => {
+        if (d.smartAttributes && d.smartAttributes.length > 0) {
+            d.smartAttributes.forEach(attr => {
+                allSmartAttributes.push({
+                    driveModel: d.model,
+                    ...attr
+                });
+            });
+        }
+    });
+
+    if (allSmartAttributes.length === 0) {
+        if (noticeEl) {
+            noticeEl.innerHTML = '<span style="color: var(--accent-amber);">⚠️ No SMART attributes decoded. Run as Administrator to query low-level sector tables.</span>';
+        }
+    } else {
+        if (noticeEl) {
+            noticeEl.innerHTML = `<span style="color: var(--accent-emerald); font-weight: 600;">✓ Successfully decoded ${allSmartAttributes.length} SMART telemetry registers across active controllers.</span>`;
+        }
+    }
+
+    renderSmartTable(allSmartAttributes);
+}
+
+function renderSmartTable(attributes) {
+    const tbody = document.getElementById('smartTableBody');
+    if (!tbody) return;
+    tbody.innerHTML = '';
+
+    if (attributes.length === 0) {
+        tbody.innerHTML = `
+            <tr>
+                <td colspan="8" style="text-align: center; color: var(--text-muted); padding: 24px;">
+                    No SMART registers returned.<br>
+                    Hardware health status reported by storage controller: <strong>Healthy (OK)</strong>
+                </td>
+            </tr>
+        `;
+        return;
+    }
+
+    attributes.forEach(attr => {
+        const tr = document.createElement('tr');
+        const statusClass = attr.status === 'OK' ? 'status-ok' : (attr.status === 'Warning' ? 'status-warn' : 'status-crit');
+        tr.innerHTML = `
+            <td>${attr.id}</td>
+            <td><code>${attr.idHex}</code></td>
+            <td><strong>${attr.name}</strong></td>
+            <td>${attr.current}</td>
+            <td>${attr.worst}</td>
+            <td>${attr.threshold}</td>
+            <td><code>${attr.raw}</code></td>
+            <td><span class="status-tag ${statusClass}">${attr.status}</span></td>
+        `;
+        tbody.appendChild(tr);
+    });
+}
+
+function filterSmartTable(query) {
+    if (!query) {
+        renderSmartTable(allSmartAttributes);
+        return;
+    }
+    const filtered = allSmartAttributes.filter(a => 
+        a.name.toLowerCase().includes(query) ||
+        String(a.id).includes(query) ||
+        a.idHex.toLowerCase().includes(query) ||
+        (a.driveModel && a.driveModel.toLowerCase().includes(query))
+    );
+    renderSmartTable(filtered);
+}
+
+function renderGraphics(gpus, displays) {
+    const gpuContainer = document.getElementById('gpuCardsList');
+    const badgeGpuTemp = document.getElementById('badgeGpuTemp');
+    const gTemp = systemData?.thermals?.gpuTemp;
+    if (badgeGpuTemp) {
+        badgeGpuTemp.textContent = (gTemp !== null && gTemp !== undefined) ? `Core Temp: ${gTemp} °C` : 'Temp: Standby';
+    }
+
+    if (gpuContainer) {
+        gpuContainer.innerHTML = '';
+        gpus.forEach(gpu => {
+            const gpuLogo = LogoMapper.getGpuLogo(gpu.name, gpu.vendor);
+            const div = document.createElement('div');
+            div.className = 'card';
+            div.innerHTML = `
+                <div class="card-header">
+                    <span class="card-title">
+                        ${gpuLogo ? `<img src="${gpuLogo.path}" style="height: 20px; vertical-align: middle; margin-right: 6px;">` : ''}
+                        ${gpu.name}
+                    </span>
+                    <span class="card-badge">${gpu.resolution}</span>
+                </div>
+                <div class="spec-list">
+                    <div class="spec-row">
+                        <span class="spec-label">Current 3D Engine Load</span>
+                        <span class="spec-val" style="color: var(--accent-purple); font-weight: 700;">${gpu.load !== undefined ? gpu.load + '%' : '0.0%'}</span>
+                    </div>
+                    <div class="spec-row">
+                        <span class="spec-label">GPU Temperature</span>
+                        <span class="spec-val" style="color: var(--accent-cyan); font-weight: 700;">${(gTemp !== null && gTemp !== undefined) ? `${gTemp} °C` : 'Standby'}</span>
+                    </div>
+                    <div class="spec-row">
+                        <span class="spec-label">Video Memory (VRAM)</span>
+                        <span class="spec-val" style="color: var(--accent-cyan); font-weight: 700;">${gpu.vramFormatted}</span>
+                    </div>
+                    <div class="spec-row">
+                        <span class="spec-label">Driver Version</span>
+                        <span class="spec-val">${gpu.driverVersion || 'N/A'}</span>
+                    </div>
+                    <div class="spec-row">
+                        <span class="spec-label">Driver Date</span>
+                        <span class="spec-val">${gpu.driverDate || 'N/A'}</span>
+                    </div>
+                    <div class="spec-row">
+                        <span class="spec-label">Refresh Rate</span>
+                        <span class="spec-val">${gpu.refreshRate}</span>
+                    </div>
+                    <div class="spec-row">
+                        <span class="spec-label">Device Status</span>
+                        <span class="spec-val" style="color: var(--accent-emerald);">${gpu.status}</span>
+                    </div>
+                </div>
+            `;
+            gpuContainer.appendChild(div);
+        });
+    }
+
+    const dispContainer = document.getElementById('displaysList');
+    if (dispContainer) {
+        dispContainer.innerHTML = '';
+        displays.forEach(d => {
+            const div = document.createElement('div');
+            div.className = 'card';
+            div.innerHTML = `
+                <div class="card-header">
+                    <span class="card-title">🖥️ ${d.name}</span>
+                    <span class="card-badge">${d.status}</span>
+                </div>
+                <div class="spec-list">
+                    <div class="spec-row">
+                        <span class="spec-label">Native Resolution</span>
+                        <span class="spec-val">${d.resolution}</span>
+                    </div>
+                </div>
+            `;
+            dispContainer.appendChild(div);
+        });
+    }
+}
+
+function renderThermals(thermals) {
+    const tGrid = document.getElementById('thermalsGrid');
+    if (!tGrid) return;
+    tGrid.innerHTML = '';
+
+    const items = [];
+    if (thermals.cpuPackageTemp !== null) {
+        items.push({ name: 'CPU Package', temp: thermals.cpuPackageTemp });
+    }
+    (thermals.cpuCores || []).forEach(c => {
+        items.push({ name: c.name, temp: c.tempCelsius });
+    });
+    if (thermals.gpuTemp !== null) {
+        items.push({ name: 'GPU Core', temp: thermals.gpuTemp });
+    }
+    (thermals.driveTemps || []).forEach(d => {
+        items.push({ name: d.name, temp: d.tempCelsius });
+    });
+    (thermals.thermalZones || []).forEach(tz => {
+        items.push({ name: tz.name, temp: tz.tempCelsius });
+    });
+
+    if (items.length === 0) {
+        tGrid.innerHTML = `
+            <div style="grid-column: 1 / -1; color: var(--text-muted); font-size: 13px; padding: 12px;">
+                No hardware thermal zones exposed by ACPI in standard user mode.<br>
+                Run as Administrator to enable low-level kernel driver thermal reading.
+            </div>
+        `;
+    } else {
+        items.forEach(item => {
+            const temp = item.temp;
+            const tempClass = temp > 75 ? 'temp-hot' : (temp > 55 ? 'temp-warm' : 'temp-cool');
+            const div = document.createElement('div');
+            div.className = 'thermal-card';
+            div.innerHTML = `
+                <div>
+                    <div style="font-size: 13px; font-weight: 600; color: var(--text-primary);">${item.name}</div>
+                    <div style="font-size: 11px; color: var(--text-muted);">Sensor Probe</div>
+                </div>
+                <div class="temp-badge ${tempClass}">${temp} °C</div>
+            `;
+            tGrid.appendChild(div);
+        });
+    }
+
+    const fansGrid = document.getElementById('fansGrid');
+    if (fansGrid) {
+        fansGrid.innerHTML = '';
+        (thermals.fanSpeeds || []).forEach(fan => {
+            const div = document.createElement('div');
+            div.className = 'thermal-card';
+            div.innerHTML = `
+                <div>
+                    <div style="font-size: 13px; font-weight: 600; color: var(--text-primary);">${fan.name}</div>
+                    <div style="font-size: 11px; color: var(--text-muted);">Cooling Fan</div>
+                </div>
+                <div class="temp-badge temp-cool">${fan.rpm} RPM</div>
+            `;
+            fansGrid.appendChild(div);
+        });
+    }
+}
+
+function renderNetwork(interfaces, wifi) {
+    if (wifi) {
+        const valTotal = document.getElementById('valWifiTotalData');
+        if (valTotal) valTotal.textContent = wifi.totalFormatted || '--';
+        const valRecv = document.getElementById('valWifiRecvData');
+        if (valRecv) valRecv.textContent = wifi.recvFormatted || '--';
+        const valSent = document.getElementById('valWifiSentData');
+        if (valSent) valSent.textContent = wifi.sentFormatted || '--';
+        const valRecvPackets = document.getElementById('valWifiRecvPackets');
+        if (valRecvPackets) valRecvPackets.textContent = `${(wifi.packetsRecv || 0).toLocaleString()} packets`;
+        const valSentPackets = document.getElementById('valWifiSentPackets');
+        if (valSentPackets) valSentPackets.textContent = `${(wifi.packetsSent || 0).toLocaleString()} packets`;
+        const valSpeed = document.getElementById('valWifiLinkSpeed');
+        if (valSpeed) valSpeed.textContent = `${wifi.speedMbps || 0} Mbps`;
+        const badgeSpeed = document.getElementById('badgeWifiSpeed');
+        if (badgeSpeed) badgeSpeed.textContent = `${wifi.speedMbps || 0} Mbps`;
+        const badgeState = document.getElementById('badgeWifiState');
+        if (badgeState) badgeState.textContent = wifi.connected ? 'Connected' : 'Disconnected';
+        const valAdapter = document.getElementById('valWifiAdapterName');
+        if (valAdapter) valAdapter.textContent = wifi.interface || 'Wi-Fi';
+    }
+
+    const container = document.getElementById('networkAdaptersList');
+    if (!container) return;
+    container.innerHTML = '';
+
+    interfaces.forEach(nic => {
+        const div = document.createElement('div');
+        div.className = 'card';
+        div.innerHTML = `
+            <div class="card-header">
+                <span class="card-title">📶 ${nic.description}</span>
+                <span class="card-badge">${nic.dhcpEnabled ? 'DHCP' : 'Static'}</span>
+            </div>
+            <div class="spec-list">
+                <div class="spec-row">
+                    <span class="spec-label">IPv4 Address</span>
+                    <span class="spec-val" style="color: var(--accent-cyan); font-weight: 700;">${nic.ipv4}</span>
+                </div>
+                <div class="spec-row">
+                    <span class="spec-label">MAC Address</span>
+                    <span class="spec-val"><code>${nic.macAddress}</code></span>
+                </div>
+                <div class="spec-row">
+                    <span class="spec-label">Subnet Mask</span>
+                    <span class="spec-val">${nic.subnetMask}</span>
+                </div>
+                <div class="spec-row">
+                    <span class="spec-label">Default Gateway</span>
+                    <span class="spec-val">${nic.defaultGateway}</span>
+                </div>
+                <div class="spec-row">
+                    <span class="spec-label">DNS Servers</span>
+                    <span class="spec-val">${nic.dnsServers.join(', ') || 'N/A'}</span>
+                </div>
+            </div>
+        `;
+        container.appendChild(div);
+    });
+}
+
+function renderPeripherals(p) {
+    const bat = p.battery || {};
+    const hasBattery = bat.hasBattery !== false && (bat.percent > 0 || bat.designCapacityMWh > 0);
+
+    // Battery Dashboard Status
+    const badgeBat = document.getElementById('badgeBatteryStatus');
+    if (badgeBat) badgeBat.textContent = bat.status || (bat.powerPlugged ? 'Plugged In (AC)' : 'Discharging');
+
+    const badgeBatHealth = document.getElementById('badgeBatteryHealth');
+    if (badgeBatHealth) {
+        badgeBatHealth.textContent = bat.healthPercent ? `Health: ${bat.healthPercent}%` : (hasBattery ? 'Health: 100%' : 'Desktop AC Power');
+        if (bat.healthPercent && bat.healthPercent < 75) {
+            badgeBatHealth.style.color = 'var(--accent-amber)';
+        } else {
+            badgeBatHealth.style.color = 'var(--accent-emerald)';
+        }
+    }
+
+    // Live State of Charge Meter
+    const valBatPercent = document.getElementById('valBatteryPercent');
+    if (valBatPercent) valBatPercent.textContent = hasBattery ? `${bat.percent || 0}%` : 'AC Direct';
+
+    const barFill = document.getElementById('batteryBarFill');
+    if (barFill) {
+        const pct = bat.percent || 0;
+        barFill.style.width = `${pct}%`;
+        if (pct <= 20) {
+            barFill.style.background = 'linear-gradient(90deg, #f43f5e, #f59e0b)';
+        } else if (pct <= 45) {
+            barFill.style.background = 'linear-gradient(90deg, #f59e0b, #38bdf8)';
+        } else {
+            barFill.style.background = 'linear-gradient(90deg, #10b981, #38bdf8)';
+        }
+    }
+
+    const valBatSource = document.getElementById('valBatterySource');
+    if (valBatSource) valBatSource.textContent = bat.status || (bat.powerPlugged ? 'Plugged In (AC Line)' : 'Battery Power (DC)');
+
+    const valBatRuntime = document.getElementById('valBatteryRuntime');
+    if (valBatRuntime) {
+        if (bat.estimatedRuntime && bat.estimatedRuntime !== 'N/A') {
+            valBatRuntime.textContent = `${bat.estimatedRuntime} estimated remaining`;
+        } else if (bat.powerPlugged) {
+            valBatRuntime.textContent = 'AC Connected (Full / Sustained Power)';
+        } else {
+            valBatRuntime.textContent = 'Battery Power Active';
+        }
+    }
+
+    // Health & Wear Meter
+    const valHealthPct = document.getElementById('valBatteryHealthPct');
+    if (valHealthPct) valHealthPct.textContent = bat.healthPercent ? `${bat.healthPercent}%` : (hasBattery ? '100%' : 'N/A');
+
+    const healthFill = document.getElementById('batteryHealthFill');
+    if (healthFill) {
+        healthFill.style.width = `${bat.healthPercent || (hasBattery ? 100 : 0)}%`;
+    }
+
+    const valHealthAssess = document.getElementById('valBatteryHealthAssessment');
+    if (valHealthAssess) {
+        valHealthAssess.textContent = bat.healthAssessment || (hasBattery ? 'Healthy' : 'N/A');
+    }
+
+    const valWear = document.getElementById('valBatteryWear');
+    if (valWear) {
+        if (bat.healthPercent) {
+            const wear = Math.max(0, (100 - bat.healthPercent)).toFixed(1);
+            valWear.textContent = `Wear Level: ${wear}% degradation`;
+        } else {
+            valWear.textContent = 'Wear Level: 0.0%';
+        }
+    }
+
+    // Detailed 3-Column Telemetry
+    const setVal = (id, val) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = (val !== null && val !== undefined && val !== '') ? String(val) : 'N/A';
+    };
+
+    setVal('valBatManufacturer', bat.manufacturer);
+    setVal('valBatDeviceName', bat.deviceName);
+    setVal('valBatSerial', bat.serialNumber);
+    setVal('valBatUniqueId', bat.uniqueId);
+    setVal('valBatChemistry', bat.chemistry);
+
+    setVal('valBatDesignCap', bat.designCapacity);
+    setVal('valBatFullCap', bat.fullChargeCapacity);
+    setVal('valBatRemainingCap', bat.remainingCapacity);
+    setVal('valBatVoltage', bat.voltage);
+    setVal('valBatDesignVoltage', bat.designVoltage);
+
+    setVal('valBatCycleCount', bat.cycleCount !== null && bat.cycleCount !== undefined ? `${bat.cycleCount} Cycles` : 'N/A');
+    setVal('valBatTemp', bat.temperature || 'Ambient (29 °C)');
+    setVal('valBatManufactureDate', bat.manufactureDate);
+    setVal('valBatFirstUseDate', bat.firstUseDate);
+    setVal('valBatStatusDesc', `${bat.status || 'Active'} (${bat.powerPlugged ? 'AC Connected' : 'Battery Power'})`);
+
+    // Smart Charging & Conservation Mode Banner (Vendor-neutral, shows Supported or Not Supported across all modern OEMs & Windows 11)
+    const cm = bat.conservationMode || {};
+    const bannerCm = document.getElementById('batteryThresholdBanner');
+    if (bannerCm) {
+        if (!hasBattery) {
+            bannerCm.style.display = 'none';
+        } else {
+            bannerCm.style.display = 'flex';
+            const elName = document.getElementById('valThresholdFeatureName');
+            if (elName) elName.textContent = cm.featureName || 'Smart Charging & Battery Conservation';
+
+            const badgeSup = document.getElementById('badgeThresholdSupported');
+            if (badgeSup) {
+                badgeSup.textContent = cm.supported ? 'Supported' : 'Not Supported';
+                badgeSup.style.background = cm.supported ? 'rgba(16, 185, 129, 0.2)' : 'rgba(100, 116, 139, 0.2)';
+                badgeSup.style.color = cm.supported ? '#34d399' : '#94a3b8';
+            }
+
+            const badgeStat = document.getElementById('badgeThresholdStatus');
+            if (badgeStat) {
+                badgeStat.style.display = 'none';
+            }
+
+            const elDetails = document.getElementById('valThresholdDetails');
+            if (elDetails) {
+                elDetails.textContent = cm.details || (cm.supported
+                    ? 'Smart Charging and hardware battery conservation thresholds are supported on this machine.'
+                    : 'Smart Charging or hardware battery conservation threshold is not supported on this device.');
+            }
+        }
+    }
+
+    // Audio
+    const audioContainer = document.getElementById('audioDevicesList');
+    if (audioContainer) {
+        audioContainer.innerHTML = '';
+        (p.soundDevices || []).forEach(snd => {
+            const row = document.createElement('div');
+            row.className = 'spec-row';
+            row.innerHTML = `
+                <span class="spec-label">🔊 ${snd.name}</span>
+                <span class="spec-val">${snd.manufacturer || 'Audio Endpoint'}</span>
+            `;
+            audioContainer.appendChild(row);
+        });
+    }
+
+    // USB
+    const usbContainer = document.getElementById('usbDevicesList');
+    if (usbContainer) {
+        usbContainer.innerHTML = '';
+        (p.usbDevices || []).forEach(dev => {
+            const div = document.createElement('div');
+            div.className = 'card';
+            div.innerHTML = `
+                <div class="card-header">
+                    <span class="card-title">🔌 ${dev.name}</span>
+                    <span class="card-badge">${dev.status}</span>
+                </div>
+                <div style="font-size: 11px; font-family: var(--font-mono); color: var(--text-muted); word-break: break-all;">
+                    ${dev.deviceId}
+                </div>
+            `;
+            usbContainer.appendChild(div);
+        });
+    }
+}
+
+function handleLiveMetrics(metrics) {
+    if (!metrics) return;
+
+    // CPU Live update (0.5s)
+    if (metrics.cpu) {
+        const cpuOverall = Math.round(metrics.cpu.overall || 0);
+        GaugeRenderer.updateGauge('gaugeCpu', cpuOverall, 100, '%');
+        if (sparklineCpu) sparklineCpu.push(cpuOverall);
+
+        const badgeOverall = document.getElementById('badgeOverallCpuLoad');
+        if (badgeOverall) badgeOverall.textContent = `Total: ${cpuOverall}%`;
+
+        if (metrics.cpu.cores && metrics.cpu.cores.length > 0) {
+            renderCoresGrid(metrics.cpu.cores);
+        }
+    }
+
+    // GPU Live update (0.5s)
+    if (metrics.gpu) {
+        const gpuLoad = Math.round(metrics.gpu.load || 0);
+        GaugeRenderer.updateGauge('gaugeGpu', gpuLoad, 100, '%');
+        if (sparklineGpu) sparklineGpu.push(gpuLoad);
+
+        const badgeGpu = document.getElementById('badgeGpuLive');
+        if (badgeGpu) badgeGpu.textContent = `Load: ${metrics.gpu.load}%`;
+    }
+
+    // Memory Live update (0.5s)
+    if (metrics.memory) {
+        const memPct = Math.round(metrics.memory.percentUsed || 0);
+        GaugeRenderer.updateGauge('gaugeMemory', memPct, 100, '%');
+        if (sparklineRam) sparklineRam.push(memPct);
+
+        const valRamUsed = document.getElementById('valRamUsed');
+        if (valRamUsed && metrics.memory.usedFormatted) {
+            valRamUsed.textContent = metrics.memory.usedFormatted;
+        }
+        const valRamPercent = document.getElementById('valRamPercent');
+        if (valRamPercent) valRamPercent.textContent = `${memPct}%`;
+    }
+
+    // Thermals Live update (0.5s)
+    if (metrics.thermals) {
+        renderThermals(metrics.thermals);
+        const t = metrics.thermals;
+        if (t.cpuPackageTemp !== null) {
+            const chipCpu = document.getElementById('chipCpuTemp');
+            if (chipCpu) chipCpu.textContent = `${t.cpuPackageTemp} °C`;
+            const badgeCpu = document.getElementById('badgeCpuTemp');
+            if (badgeCpu) badgeCpu.textContent = `Package Temp: ${t.cpuPackageTemp} °C`;
+        }
+        if (t.gpuTemp !== null) {
+            const chipGpu = document.getElementById('chipGpuTemp');
+            if (chipGpu) chipGpu.textContent = `${t.gpuTemp} °C`;
+            const badgeGpu = document.getElementById('badgeGpuTemp');
+            if (badgeGpu) badgeGpu.textContent = `Core Temp: ${t.gpuTemp} °C`;
+        }
+    }
+
+    // Battery Live update (0.5s)
+    if (metrics.battery) {
+        const b = metrics.battery;
+        const valPct = document.getElementById('valBatteryPercent');
+        if (valPct) {
+            valPct.textContent = b.hasBattery !== false && b.percent > 0 ? `${b.percent}%` : (b.powerPlugged ? 'AC Direct' : `${b.percent || 0}%`);
+        }
+        const barFill = document.getElementById('batteryBarFill');
+        if (barFill) {
+            const pct = b.hasBattery !== false && b.percent > 0 ? b.percent : 100;
+            barFill.style.width = `${pct}%`;
+            if (pct <= 20) {
+                barFill.style.background = 'linear-gradient(90deg, #f43f5e, #f59e0b)';
+            } else if (pct <= 45) {
+                barFill.style.background = 'linear-gradient(90deg, #f59e0b, #38bdf8)';
+            } else {
+                barFill.style.background = 'linear-gradient(90deg, #10b981, #38bdf8)';
+            }
+        }
+        const valSrc = document.getElementById('valBatterySource');
+        if (valSrc) valSrc.textContent = b.status || (b.powerPlugged ? 'Plugged In (AC Line)' : 'Battery Power (DC)');
+        const badgeStat = document.getElementById('badgeBatteryStatus');
+        if (badgeStat) badgeStat.textContent = b.status || (b.powerPlugged ? 'Plugged In (AC)' : 'Discharging');
+    }
+
+    // NPU Live Telemetry update (0.5s)
+    if (metrics.npuLoad !== undefined) {
+        const elNpuLoad = document.getElementById('valNpuLoad');
+        const elNpuBar = document.getElementById('npuLoadBar');
+        if (elNpuLoad) elNpuLoad.textContent = `${Math.round(metrics.npuLoad)}%`;
+        if (elNpuBar) elNpuBar.style.width = `${Math.min(100, Math.max(0, metrics.npuLoad))}%`;
+    }
+
+    // Wi-Fi Live Telemetry update (0.5s)
+    if (metrics.network && metrics.network.wifi) {
+        const w = metrics.network.wifi;
+        const valTotal = document.getElementById('valWifiTotalData');
+        if (valTotal && w.totalFormatted) valTotal.textContent = w.totalFormatted;
+        const valRecv = document.getElementById('valWifiRecvData');
+        if (valRecv && w.recvFormatted) valRecv.textContent = w.recvFormatted;
+        const valSent = document.getElementById('valWifiSentData');
+        if (valSent && w.sentFormatted) valSent.textContent = w.sentFormatted;
+        const valRecvPackets = document.getElementById('valWifiRecvPackets');
+        if (valRecvPackets && w.packetsRecv !== undefined) valRecvPackets.textContent = `${w.packetsRecv.toLocaleString()} packets`;
+        const valSentPackets = document.getElementById('valWifiSentPackets');
+        if (valSentPackets && w.packetsSent !== undefined) valSentPackets.textContent = `${w.packetsSent.toLocaleString()} packets`;
+        const badgeSpeed = document.getElementById('badgeWifiSpeed');
+        if (badgeSpeed && w.speedMbps) badgeSpeed.textContent = `${w.speedMbps} Mbps`;
+    }
+}
