@@ -1,5 +1,5 @@
-# Dependencies
-node_modules/
+# Rust Build Artifacts
+target/
 
 # Build and Packaging Output
 output/

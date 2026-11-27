@@ -1,0 +1,31 @@
+1 ICON "build/icon.ico"
+1 24 "rust/app.manifest"
+
+1 VERSIONINFO
+FILEVERSION 1,1,0,0
+PRODUCTVERSION 1,1,0,0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "Mithun-S-0071"
+            VALUE "FileDescription", "Hardware Intelligence & System Diagnostics"
+            VALUE "FileVersion", "1.1.0.0"
+            VALUE "InternalName", "SystemDetails"
+            VALUE "LegalCopyright", "Copyright (c) Mithun-S-0071. MIT License."
+            VALUE "OriginalFilename", "SystemDetails.exe"
+            VALUE "ProductName", "SystemDetails"
+            VALUE "ProductVersion", "1.1.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

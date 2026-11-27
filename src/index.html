@@ -177,7 +177,7 @@
                     <div class="grid-row">
                         <div class="card">
                             <div class="card-header">
-                                <span class="card-title">🖥️ Operating System</span>
+                                <span class="card-title">🖥️ Operating System & Platform</span>
                                 <span class="card-badge" id="badgeOsArch">--</span>
                             </div>
                             <div class="spec-list">
@@ -188,6 +188,14 @@
                                 <div class="spec-row">
                                     <span class="spec-label">Version / Build</span>
                                     <span class="spec-val" id="valOsVersion">--</span>
+                                </div>
+                                <div class="spec-row">
+                                    <span class="spec-label">Processor</span>
+                                    <span class="spec-val" id="valOverviewCpu" style="font-weight: 600;">--</span>
+                                </div>
+                                <div class="spec-row">
+                                    <span class="spec-label">CPU Code Name</span>
+                                    <span class="spec-val" id="valOverviewCpuCodeName" style="color: var(--accent-cyan); font-weight: 700;">--</span>
                                 </div>
                                 <div class="spec-row">
                                     <span class="spec-label">Computer Name</span>
@@ -238,7 +246,11 @@
                                 </div>
                                 <div class="spec-row">
                                     <span class="spec-label">Motherboard Serial</span>
-                                    <span class="spec-val" id="valMoboSerial">--</span>
+                                    <span class="spec-val" id="valMoboSerial" style="font-family: var(--font-mono); font-weight: 700; color: var(--accent-cyan);">--</span>
+                                </div>
+                                <div class="spec-row">
+                                    <span class="spec-label">Platform Chipset</span>
+                                    <span class="spec-val" id="valMoboChipset">--</span>
                                 </div>
                                 <div class="spec-row">
                                     <span class="spec-label">BIOS Vendor</span>
@@ -277,13 +289,18 @@
                                 <img id="cpuBrandLogo" src="logo/amd.svg" style="height: 24px; vertical-align: middle; margin-right: 8px;" alt="CPU Logo">
                                 <span id="valCpuName">--</span>
                             </span>
-                            <div style="display: flex; gap: 8px; align-items: center;">
+                            <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                                <span class="card-badge" id="badgeCpuCodeName" style="background: rgba(14, 165, 233, 0.15); color: var(--accent-cyan); border-color: rgba(56, 189, 248, 0.35);">Code Name: --</span>
                                 <span class="card-badge" id="badgeCpuTemp" style="color: var(--accent-cyan); border-color: rgba(56, 189, 248, 0.3);">Temp: -- °C</span>
                                 <span class="card-badge" id="badgeCpuCores">-- Cores / -- Threads</span>
                             </div>
                         </div>
                         <div class="grid-row" style="margin-bottom: 10px;">
                             <div class="spec-list">
+                                <div class="spec-row">
+                                    <span class="spec-label">Microarchitecture Code Name</span>
+                                    <span class="spec-val" id="valCpuCodeName" style="color: var(--accent-cyan); font-weight: 700;">--</span>
+                                </div>
                                 <div class="spec-row">
                                     <span class="spec-label">Base Clock</span>
                                     <span class="spec-val" id="valCpuBaseClock">-- MHz</span>
@@ -524,6 +541,7 @@
                     <div class="card">
                         <div class="card-header">
                             <span class="card-title">🌀 Cooling Fans & Thermal Zones</span>
+                            <span class="card-badge" id="badgeFansCount">-- Fans</span>
                         </div>
                         <div id="fansGrid" class="thermal-grid"></div>
                     </div>
@@ -775,9 +793,9 @@
                         <div class="about-nav-links">
                             <a href="https://github.com/Mithun-S-0071/System-Details.git" class="about-link" id="linkGithub" target="_blank" title="Visit GitHub Repository">GitHub</a>
                             <span class="about-link-sep">·</span>
-                            <a href="javascript:void(0)" class="about-link disabled-link" id="linkLicenses" title="Licenses coming soon">Licenses</a>
+                            <a href="https://github.com/Mithun-S-0071/System-Details/blob/main/LICENSE" class="about-link" id="linkLicenses" target="_blank" title="View MIT License">Licenses</a>
                             <span class="about-link-sep">·</span>
-                            <a href="javascript:void(0)" class="about-link disabled-link" id="linkReportIssue" title="Issue reporting coming soon">Report an Issue</a>
+                            <a href="https://github.com/Mithun-S-0071/System-Details/issues/new" class="about-link" id="linkReportIssue" target="_blank" title="Report an Issue on GitHub">Report an Issue</a>
                         </div>
                     </div>
                 </section>

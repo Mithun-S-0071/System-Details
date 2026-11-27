@@ -10,6 +10,13 @@ let sparklineRam = null;
 let sparklineGpu = null;
 let allSmartAttributes = [];
 
+function setVal(id, val, fallback = 'N/A') {
+    const el = document.getElementById(id);
+    if (el) {
+        el.textContent = (val !== null && val !== undefined && val !== '') ? String(val) : fallback;
+    }
+}
+
 document.addEventListener('DOMContentLoaded', () => {
     initTabs();
     initSpeedSelector();
@@ -136,7 +143,7 @@ function initControls() {
     if (btnExport) {
         btnExport.addEventListener('click', async () => {
             if (!systemData) return;
-            const res = await window.api.exportReport('txt', systemData);
+            const res = await window.api.exportReport('html', systemData);
             if (res.success) {
                 alert(`Report successfully saved to:\n${res.filePath}`);
             } else if (!res.canceled) {
@@ -172,6 +179,12 @@ function initControls() {
     if (linkLicenses) {
         linkLicenses.addEventListener('click', (e) => {
             e.preventDefault();
+            const url = 'https://github.com/Mithun-S-0071/System-Details/blob/main/LICENSE';
+            if (window.api && window.api.openExternal) {
+                window.api.openExternal(url);
+            } else {
+                window.open(url, '_blank');
+            }
         });
     }
 
@@ -179,6 +192,12 @@ function initControls() {
     if (linkReportIssue) {
         linkReportIssue.addEventListener('click', (e) => {
             e.preventDefault();
+            const url = 'https://github.com/Mithun-S-0071/System-Details/issues/new';
+            if (window.api && window.api.openExternal) {
+                window.api.openExternal(url);
+            } else {
+                window.open(url, '_blank');
+            }
         });
     }
 
@@ -288,6 +307,10 @@ function renderSystemData(data) {
     document.getElementById('badgeOsArch').textContent = o.osArchitecture || '64-bit';
     document.getElementById('valOsName').textContent = o.osName || '--';
     document.getElementById('valOsVersion').textContent = `${o.osVersion || ''} (Build ${o.osBuild || ''})`;
+    const elOverviewCpu = document.getElementById('valOverviewCpu');
+    if (elOverviewCpu) elOverviewCpu.textContent = c.name || '--';
+    const elOverviewCpuCodeName = document.getElementById('valOverviewCpuCodeName');
+    if (elOverviewCpuCodeName) elOverviewCpuCodeName.textContent = c.codeName || 'Standard';
     document.getElementById('valComputerName').textContent = o.computerName || '--';
     document.getElementById('valRegisteredUser').textContent = o.registeredUser || '--';
     document.getElementById('valInstallDate').textContent = o.installDate || '--';
@@ -298,6 +321,8 @@ function renderSystemData(data) {
     document.getElementById('valSystemModel').textContent = o.model || '--';
     document.getElementById('valMoboProduct').textContent = `${mb.manufacturer || ''} ${mb.product || ''}`.trim() || '--';
     document.getElementById('valMoboSerial').textContent = mb.serialNumber || 'N/A';
+    const elMoboChipset = document.getElementById('valMoboChipset');
+    if (elMoboChipset) elMoboChipset.textContent = mb.chipset || 'Integrated SoC';
     document.getElementById('valBiosVendor').textContent = b.vendor || '--';
     document.getElementById('valBiosVersion').textContent = b.version || '--';
     document.getElementById('valSmbiosVersion').textContent = b.smbiosVersion || '--';
@@ -368,6 +393,14 @@ function renderSystemData(data) {
     // 3. CPU Tab
     document.getElementById('valCpuName').textContent = c.name || '--';
     document.getElementById('badgeCpuCores').textContent = `${c.physicalCores || 0} Cores / ${c.logicalThreads || 0} Threads`;
+    const badgeCpuCodeName = document.getElementById('badgeCpuCodeName');
+    if (badgeCpuCodeName) {
+        badgeCpuCodeName.textContent = c.codeName ? `Code Name: ${c.codeName}` : 'Code Name: Standard';
+    }
+    const valCpuCodeName = document.getElementById('valCpuCodeName');
+    if (valCpuCodeName) {
+        valCpuCodeName.textContent = c.codeName || 'Standard';
+    }
     const badgeCpuTemp = document.getElementById('badgeCpuTemp');
     if (badgeCpuTemp) {
         badgeCpuTemp.textContent = t.cpuPackageTemp !== null ? `Package Temp: ${t.cpuPackageTemp} °C` : 'Temp: ACPI Standby';
@@ -390,36 +423,69 @@ function renderSystemData(data) {
         cpuBrandLogo.src = cpuLogoInfo.path;
     }
 
-    renderCoresGrid(c.coreUtilization || []);
-    renderNpuDetails(data.npu);
+    try {
+        renderCoresGrid(c.coreUtilization || []);
+    } catch (err) {
+        console.error('Error rendering CPU cores grid:', err);
+    }
+
+    try {
+        renderNpuDetails(data.npu);
+    } catch (err) {
+        console.error('Error rendering NPU details:', err);
+    }
 
     // 4. Memory Tab
-    document.getElementById('badgeRamTotal').textContent = `${m.totalFormatted || '--'} Total`;
-    document.getElementById('valRamTotal').textContent = m.totalFormatted || '--';
-    document.getElementById('valRamUsed').textContent = m.usedFormatted || '--';
-    document.getElementById('valRamAvailable').textContent = m.availableFormatted || '--';
-    document.getElementById('valRamPercent').textContent = `${m.percentUsed || 0}%`;
-    document.getElementById('valPageTotal').textContent = m.pageFileTotal || '--';
-    document.getElementById('valPageUsed').textContent = m.pageFileUsed || '--';
-
-    renderMemoryModules(m.modules || []);
+    try {
+        const elRamBadge = document.getElementById('badgeRamTotal');
+        if (elRamBadge) elRamBadge.textContent = `${m.totalFormatted || '--'} Total`;
+        setVal('valRamTotal', m.totalFormatted);
+        setVal('valRamUsed', m.usedFormatted);
+        setVal('valRamAvailable', m.availableFormatted);
+        setVal('valRamPercent', `${m.percentUsed || 0}%`);
+        setVal('valPageTotal', m.pageFileTotal);
+        setVal('valPageUsed', m.pageFileUsed);
+        renderMemoryModules(m.modules || []);
+    } catch (err) {
+        console.error('Error rendering Memory tab:', err);
+    }
 
     // 5. Storage Tab
-    renderStorageDisks(s.disks || []);
-    renderVolumes(s.volumes || []);
-    setupSmartTable(s.disks || []);
+    try {
+        renderStorageDisks(s.disks || []);
+        renderVolumes(s.volumes || []);
+        setupSmartTable(s.disks || []);
+    } catch (err) {
+        console.error('Error rendering Storage tab:', err);
+    }
 
     // 6. Graphics Tab
-    renderGraphics(g.gpus || [], g.displays || []);
+    try {
+        renderGraphics(g.gpus || [], g.displays || []);
+    } catch (err) {
+        console.error('Error rendering Graphics tab:', err);
+    }
 
     // 7. Thermals Tab
-    renderThermals(t);
+    try {
+        renderThermals(t);
+    } catch (err) {
+        console.error('Error rendering Thermals tab:', err);
+    }
 
     // 8. Network Tab
-    renderNetwork(n.interfaces || [], n.wifi);
+    try {
+        renderNetwork(n.interfaces || [], n.wifi);
+    } catch (err) {
+        console.error('Error rendering Network tab:', err);
+    }
 
     // 9. Peripherals & Power
-    renderPeripherals(p);
+    try {
+        renderPeripherals(p);
+    } catch (err) {
+        console.error('Error rendering Peripherals tab:', err);
+    }
 }
 
 function renderNpuDetails(npu) {
@@ -866,20 +932,45 @@ function renderThermals(thermals) {
     }
 
     const fansGrid = document.getElementById('fansGrid');
+    const badgeFansCount = document.getElementById('badgeFansCount');
     if (fansGrid) {
         fansGrid.innerHTML = '';
-        (thermals.fanSpeeds || []).forEach(fan => {
-            const div = document.createElement('div');
-            div.className = 'thermal-card';
-            div.innerHTML = `
-                <div>
-                    <div style="font-size: 13px; font-weight: 600; color: var(--text-primary);">${fan.name}</div>
-                    <div style="font-size: 11px; color: var(--text-muted);">Cooling Fan</div>
+        const fans = thermals.fanSpeeds || [];
+        if (badgeFansCount) {
+            badgeFansCount.textContent = fans.length > 0 ? `${fans.length} Active Fan${fans.length > 1 ? 's' : ''}` : '0 Fans Detected';
+        }
+        if (fans.length === 0) {
+            fansGrid.innerHTML = `
+                <div style="grid-column: 1 / -1; color: var(--text-muted); font-size: 13px; padding: 14px; background: rgba(255,255,255,0.02); border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); line-height: 1.5;">
+                    🌀 <strong>ACPI Standby / Embedded Controller Fan Mode</strong><br>
+                    No tachometer fan speed sensors are directly exposed via standard WMI/ACPI counters on this hardware.<br>
+                    Proprietary OEM fan controllers (Lenovo Vantage, ASUS Armoury Crate, Dell Alienware Command Center, HP OMEN Hub) manage fan curves directly inside the Embedded Controller (EC) firmware.
                 </div>
-                <div class="temp-badge temp-cool">${fan.rpm} RPM</div>
             `;
-            fansGrid.appendChild(div);
-        });
+        } else {
+            fans.forEach(fan => {
+                const div = document.createElement('div');
+                div.className = 'thermal-card';
+                let valDisplay = '';
+                if (typeof fan.rpm === 'number') {
+                    valDisplay = fan.unit === '%' ? `${fan.rpm}%` : `${fan.rpm.toLocaleString()} ${fan.unit || 'RPM'}`;
+                } else {
+                    valDisplay = String(fan.rpm || 'Active');
+                }
+                const subText = fan.source ? (fan.status ? `${fan.source} • ${fan.status}` : fan.source) : (fan.status || 'Cooling Fan');
+                div.innerHTML = `
+                    <div style="display: flex; align-items: center; gap: 12px;">
+                        <span class="spin-anim" style="font-size: 1.5rem;">🌀</span>
+                        <div>
+                            <div style="font-size: 13px; font-weight: 600; color: var(--text-primary);">${fan.name}</div>
+                            <div style="font-size: 11px; color: var(--text-muted);">${subText}</div>
+                        </div>
+                    </div>
+                    <div class="temp-badge temp-cool">${valDisplay}</div>
+                `;
+                fansGrid.appendChild(div);
+            });
+        }
     }
 }
 
@@ -1018,11 +1109,6 @@ function renderPeripherals(p) {
     }
 
     // Detailed 3-Column Telemetry
-    const setVal = (id, val) => {
-        const el = document.getElementById(id);
-        if (el) el.textContent = (val !== null && val !== undefined && val !== '') ? String(val) : 'N/A';
-    };
-
     setVal('valBatManufacturer', bat.manufacturer);
     setVal('valBatDeviceName', bat.deviceName);
     setVal('valBatSerial', bat.serialNumber);

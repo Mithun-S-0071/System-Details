@@ -1,12 +1,13 @@
 @echo off
+cd /d "%~dp0"
 title Hardware Diagnostics & System Details - Development
-set "PATH=%LOCALAPPDATA%\Programs\nodejs;%PATH%"
+set "PATH=%USERPROFILE%\.cargo\bin;%LOCALAPPDATA%\Microsoft\WinGet\Links;%PATH%"
 echo ===================================================
-echo Starting System Diagnostics Electron App (Win 7 Target)...
+echo Starting System Diagnostics Rust App...
 echo ===================================================
-call .\node_modules\electron\dist\electron.exe .
+cargo run --release
 if %ERRORLEVEL% NEQ 0 (
     echo.
-    echo Electron process exited with code %ERRORLEVEL%
+    echo Application exited with code %ERRORLEVEL%
     pause
 )

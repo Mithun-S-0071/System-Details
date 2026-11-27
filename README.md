@@ -1,25 +1,25 @@
-# System Diagnostics & Hardware Intelligence (Windows 7 Portable & Dev)
+# System Diagnostics & Hardware Intelligence (Rust + Python)
 
-A high-performance hardware inspection and diagnostics desktop application designed to display every system detail on **Windows 7** (and modern Windows 10/11). Built with **Electron (v22.3.27)**, **Python**, **HTML5**, **CSS3**, and **JavaScript**.
-
----
-
-## 📦 Standalone Portable Executable (No Installation Required!)
-
-The application is built into a **single standalone portable `.exe` file** that runs on **every PC** (Windows 7, 8, 8.1, 10, and 11) with **zero installation** and **zero dependencies** (no Node.js, npm, or Python required on the target PC):
-
-### Run Portable App
-The single portable executable is generated in the **`output/`** folder:
-```
-output\SystemDetails.exe
-```
-- **Single File**: Just copy `SystemDetails.exe` anywhere (Desktop, USB drive, network share) and double-click to run.
-- **Admin by Default**: Embeds administrator execution level in its manifest (`requireAdministrator`) so Windows UAC prompts cleanly on start.
-- **Zero Cleanup Needed**: All runtime components extract automatically and clean up seamlessly on exit.
+A high-performance hardware inspection and diagnostics desktop application designed to display every system detail on **Windows** (7 SP1, 8, 8.1, 10, and 11). Built with **Rust (`tao` + `wry` WebView2)**, **Python**, **HTML5**, **CSS3**, and **JavaScript**.
 
 ---
 
-## 🌟 Key Features
+## Distribution Formats (`output/`)
+
+The build script generates **all three formats** in **`output/`** with **zero Node.js or Electron dependencies** and **zero system Python installation required**:
+
+1. **Unpacked Folder (`output\SystemDetails.exe`)**:
+   - Direct unpacked runtime containing `SystemDetails.exe`, `WebView2Loader.dll`, `src\`, `backend\`, and `python\`.
+2. **Windows Installer (`output\SystemDetails_Setup_v1.1.0.exe`)**:
+   - Full NSIS Windows installer with Start Menu & Desktop shortcuts, Add/Remove Programs entry, and `Uninstall.exe`.
+3. **Portable Single EXE (`output\SystemDetails_Portable_v1.1.0.exe`)**:
+   - Single standalone executable that extracts runtime components to a temporary directory on launch and cleans up automatically on exit.
+
+- **Admin by Default**: Embeds `asInvoker` manifest with runtime elevation check so administrator accounts elevate cleanly via UAC while standard accounts run normally.
+
+---
+
+## Key Features
 
 - **Administrator by Default**:
   - Automatically requests administrator privileges on launch (`requestedExecutionLevel: requireAdministrator`) to ensure low-level access to disk controller registers, physical drive handles, ACPI thermal zones, and performance counters.
@@ -61,34 +61,30 @@ output\SystemDetails.exe
 
 ---
 
-## 🖥️ Target Environment & Compatibility: Windows 7
+## Target Environment & Runtime
 
-1. **Electron Version**: Fixed to **Electron 22.3.27**
-   - Electron 22 is the final official major release series to support Windows 7 and Windows 8/8.1 (Chromium 108, Node 16).
+1. **Desktop Shell**: Native **Rust** executable (`tao` + `wry` WebView2 + `rfd`), replacing Electron completely.
 2. **Embedded Python Runtime**: **Python 3.8.10 (AMD64)**
-   - Embedded directly in `resources/python` with `psutil`, `wmi`, and `pywin32`.
-3. **Windows 7 System Requirements**:
-   - Windows 7 Service Pack 1 (SP1).
-   - Microsoft Update **KB3063858** or **KB2533623** (provides `SetDefaultDllDirectories` API required for Chromium).
+   - Bundled in `output/python/` with `psutil`, `wmi`, and `pywin32`.
+3. **WebView2 Runtime**: Microsoft Edge WebView2 Runtime (built into Windows 10/11, redistributable on Windows 7/8/8.1).
 
 ---
 
-## 🛠️ Development Mode (Optional)
+## Development Mode (Optional)
 
 If you wish to run or modify the source code in development mode:
 
 ### Launch Development App
-- Double-click `run_dev.bat`, or
+- Double-click `run_dev.bat` (or `run_dev_admin.bat` for elevated mode), or
 - Run in PowerShell:
   ```powershell
-  $env:Path = "$env:LOCALAPPDATA\Programs\nodejs;$env:Path"
-  npm start
+  cargo run --release
   ```
 
-### Rebuild the Portable Version
-To re-bundle the portable app after making source modifications:
+### Rebuild the Output Folder
+To rebuild the unpacked app into `output\` after making source modifications:
 ```powershell
-powershell -ExecutionPolicy Bypass -File ".\build_portable.ps1"
+powershell -ExecutionPolicy Bypass -File ".\build_app.ps1"
 ```
 
 ---
@@ -108,45 +104,38 @@ powershell -ExecutionPolicy Bypass -File ".\build_portable.ps1"
 
 ---
 
-## 🛠️ Development Mode (Optional)
-
-If you wish to run or modify the source code in development mode:
-
-### Launch Development App
-- Double-click `run_dev.bat`, or
-- Run in PowerShell:
-  ```powershell
-  $env:Path = "$env:LOCALAPPDATA\Programs\nodejs;$env:Path"
-  npm start
-  ```
-
-### Rebuild the Portable Version
-To re-bundle the portable app after making source modifications:
-```powershell
-powershell -ExecutionPolicy Bypass -File ".\build_portable.ps1"
-```
-
----
-
-## 📂 Project Structure
+## Build & Project Structure
 
 ```
 ├── output/
-│   └── SystemDetails.exe         # Single standalone portable executable (Admin manifest & Signed)
+│   ├── SystemDetails.exe                 # Compiled Rust desktop executable (Manifest & Signed)
+│   ├── SystemDetails_Portable_v1.1.0.exe # Portable single-file self-extracting executable
+│   ├── SystemDetails_Setup_v1.1.0.exe    # NSIS Windows installer
+│   ├── WebView2Loader.dll                # WebView2 loader runtime library
+│   ├── src/                              # HTML, CSS & JavaScript UI
+│   ├── backend/                          # Python hardware inspection engine
+│   └── python/                           # Embedded Python 3.8.10 runtime
+├── rust/
+│   ├── main.rs                           # Rust desktop shell (tao + wry + IPC + process manager)
+│   ├── portable.rs                       # Portable single-exe extractor & launcher
+│   ├── report.rs                         # HTML / Text / JSON diagnostic report exporter
+│   ├── app.manifest                      # Windows execution level & DPI manifest
+│   └── app.rc                            # Windows icon & version resource script
 ├── backend/
-│   └── sysinfo_collector.py      # Python hardware inspection engine
-├── logo/                         # OEM and Vendor SVG vector logos
-├── src/                          # HTML, CSS & JavaScript UI
-├── build_portable.ps1            # Automated single-executable portable build script
-├── run_dev.bat                   # Development runner
-├── main.js                       # Electron main process
-├── package.json                  # Build & dependency definitions
-└── requirements.txt              # Python telemetry dependencies (psutil, wmi, pywin32)
+│   └── sysinfo_collector.py              # Python hardware inspection engine
+├── logo/                                 # OEM and Vendor SVG vector logos
+├── src/                                  # HTML, CSS & JavaScript UI
+├── Cargo.toml                            # Rust package & dependency manifest
+├── build.rs                              # Resource compiler build script
+├── build_app.ps1                         # Automated unpacked, portable & installer build script
+├── installer.nsi                         # NSIS Windows installer definition
+├── run_dev.bat                           # Development runner
+└── requirements.txt                      # Python telemetry dependencies (psutil, wmi, pywin32)
 ```
 
 ---
 
-## 📄 License
+## License
 
 SystemDetails is free and open source software released under the [MIT License](LICENSE).
 
