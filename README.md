@@ -1,141 +1,124 @@
-# System Diagnostics & Hardware Intelligence (Rust + Python)
+# SystemDetails — Hardware Intelligence & System Diagnostics
 
-A high-performance hardware inspection and diagnostics desktop application designed to display every system detail on **Windows** (7 SP1, 8, 8.1, 10, and 11). Built with **Rust (`tao` + `wry` WebView2)**, **Python**, **HTML5**, **CSS3**, and **JavaScript**.
-
----
-
-## Distribution Formats (`output/`)
-
-The build script generates **all three formats** in **`output/`** with **zero Node.js or Electron dependencies** and **zero system Python installation required**:
-
-1. **Unpacked Folder (`output\SystemDetails.exe`)**:
-   - Direct unpacked runtime containing `SystemDetails.exe`, `WebView2Loader.dll`, `src\`, `backend\`, and `python\`.
-2. **Windows Installer (`output\SystemDetails_Setup_v1.1.0.exe`)**:
-   - Full NSIS Windows installer with Start Menu & Desktop shortcuts, Add/Remove Programs entry, and `Uninstall.exe`.
-3. **Portable Single EXE (`output\SystemDetails_Portable_v1.1.0.exe`)**:
-   - Single standalone executable that extracts runtime components to a temporary directory on launch and cleans up automatically on exit.
-
-- **Admin by Default**: Embeds `asInvoker` manifest with runtime elevation check so administrator accounts elevate cleanly via UAC while standard accounts run normally.
+A lightweight native hardware inspection and real-time system diagnostics desktop utility for **Windows** (10 and 11, with legacy Windows 7 SP1 / 8 / 8.1 support). Built with a **Rust (`tao` + `wry` WebView2)** desktop shell and a **Python** telemetry collector with an **HTML5 / CSS3 / JavaScript** interface.
 
 ---
 
 ## Key Features
 
-- **Administrator by Default**:
-  - Automatically requests administrator privileges on launch (`requestedExecutionLevel: requireAdministrator`) to ensure low-level access to disk controller registers, physical drive handles, ACPI thermal zones, and performance counters.
-- **Ultra-Responsive 0.5-Second Live Telemetry**:
-  - Live hardware stream refreshes every **500 milliseconds (0.5s)**.
-  - Real-time circular gauges and rolling sparkline history charts for **CPU Usage**, **GPU 3D Engine Load**, **Memory Allocation**, and **Max Temperature**.
-- **Switchable Light & Dark Themes**:
-  - Auto-configures on launch based on the user's current Windows theme preference (`matchMedia('(prefers-color-scheme: dark)')`).
-  - Interactive top-bar toggle button to switch between sleek dark mode and crisp high-contrast light mode with `localStorage` persistence.
-- **Dynamic OEM & Component Logo Matching with Intel/AMD Fallbacks**:
-  - Automatically identifies system manufacturer (Lenovo, Dell, HP, Asus, Acer, Gigabyte, MSI, ASRock, Samsung, Sony, Toshiba, Dynabook, Fujitsu, Microsoft Surface, Steam Deck, etc.) and renders high-resolution vector SVG badges.
-  - For generic, whitebox, or custom-built desktop systems, automatically falls back to **Intel Inside** or **AMD** vector branding based on the installed CPU processor.
-- **Real-Time GPU Utilization Engine**:
-  - Direct Win32 Performance Data Helper (`pdh.dll`) integration querying `\GPU Engine(*engtype_3D*)\Utilization Percentage`.
-  - Accurately captures real-time 3D graphics workload across dedicated and integrated GPUs with negligible (<5ms) overhead.
-- **Deep Storage & S.M.A.R.T. Inspection**:
-  - **Storage Media Type**: Uses Win32 `IOCTL_STORAGE_QUERY_PROPERTY` with `StorageDeviceSeekPenaltyProperty` to reliably distinguish SSDs from rotating HDDs on Windows 7 SP1+.
-  - **Drive Controller Bus Detection**: Identifies SATA, NVMe, SCSI, USB, and ATAPI interfaces.
-  - **Comprehensive S.M.A.R.T. Telemetry**: Uses `IOCTL_STORAGE_PREDICT_FAIL` to read the full 512-byte SMART vendor sector across SATA SSDs/HDDs, decoding all 30 standard attributes (Reallocated Sectors, Wear Leveling, Power-On Hours, Reported Uncorrectable Errors, Pending Sectors, Temperature) with health status badges.
-- **System Temperatures & Thermal Monitoring**:
-  - Queries ACPI Thermal Zones (`root\wmi MSAcpi_ThermalZoneTemperature`).
-  - Integrated `OpenHardwareMonitorLib.dll` for CPU package, individual cores, and GPU thermal probes.
-- **BIOS & Motherboard Architecture**:
-  - Motherboard vendor, product, version, and serial number.
-  - BIOS vendor, version, SMBIOS version, release date, and boot mode (UEFI vs. Legacy BIOS).
-- **Processor (CPU) Telemetry**:
-  - Core count, logical thread count, base clock, max clock, socket, L2 and L3 cache sizes.
-  - Real-time overall utilization gauge, live sparkline history, and individual per-core workload meters.
-- **Memory (RAM) Diagnostics**:
-  - Total, used, available memory, and page file allocations.
-  - Physical memory stick breakdown: slot locator (DIMM), speed (MHz), capacity, manufacturer, part number, and memory type (DDR3, DDR4, DDR5).
-- **Graphics & Displays**:
-  - Dedicated and integrated GPU adapters, VRAM, driver version, driver date, and attached monitors with resolution & refresh rates.
-- **Network & Peripherals**:
-  - Network adapters with MAC addresses, IPv4, IPv6, subnet mask, gateway, DNS servers, and live bandwidth counters.
-  - Audio devices, connected USB hardware tree, and battery / power supply telemetry.
-- **Diagnostic Export**:
-  - Export comprehensive hardware diagnostics snapshot to formatted text report or structured JSON.
+- **Native Rust Desktop Shell (`tao` + `wry`)**
+  - Replaced Electron with a native Rust host using Microsoft Edge WebView2 and native file-save dialogs (`rfd`).
+  - Uses an `asInvoker` manifest with optional runtime UAC elevation toggle (`Administrator` / `Standard User` badge in the header) so hardware-level IOCTLs can be unlocked when needed.
+
+- **100% Native Telemetry (Zero Ring-0 / Vulnerable Drivers)**
+  - Does not install or load third-party kernel drivers (`WinRing0` / `OpenHardwareMonitorLib.dll` are not used).
+  - Uses standard Win32 APIs, Storage IOCTLs, DXGI/PDH counters, WMI/CIM, CfgMgr32, NDIS/WLAN, WinRT Bluetooth APIs, and ACPI thermal zones.
+
+- **3-Speed Real-Time Monitoring**
+  - Selectable live telemetry intervals in the top bar: **High (0.5s)**, **Med (1.0s)**, and **Low (2.0s)**, plus a **Live On/Off** pause toggle.
+  - Real-time gauges and rolling history sparklines for **CPU Utilization**, **Memory Usage**, **GPU 3D Engine Load**, and **Package Temperature**.
+
+- **Dynamic OEM & Chipset Branding**
+  - Automatically identifies the system OEM or motherboard manufacturer (Lenovo, Dell, HP, ASUS, Acer, Gigabyte, MSI, ASRock, Samsung, Sony, Toshiba, Dynabook, Fujitsu, Microsoft Surface, Steam Deck, etc.) and falls back to **Intel** or **AMD** vector SVG logos when needed.
+  - Displays full-aspect-ratio vector logos cleanly in the application header, Overview banner, and GPU cards.
+
+- **Deep Storage & S.M.A.R.T. Diagnostics**
+  - **Accurate SSD vs. HDD Classification**: Combines `MSFT_PhysicalDisk` media type with Win32 `IOCTL_STORAGE_QUERY_PROPERTY` (`StorageDeviceSeekPenaltyProperty`) and rotation rate inspection (ATA Word 217 / `SpindleSpeed`).
+  - **SSD Telemetry**: Displays Remaining Health %, Wear Indicator, Total Host Written (**TBW**), Power-On Time, Power Cycles, and Negotiated Link Speed.
+  - **HDD Telemetry**: Reports drive health status (**Good / Caution / Bad**) derived from Reallocated Sectors & SMART error counts, Reallocated Sectors count, **Rotation Rate (RPM)**, Power-On Hours, and Power Cycles.
+  - **External USB & Bridge Link Speeds**: Inspects USB `NodeConnectionInformationExV2` to distinguish USB 2.0 vs. USB 3.x (`Gen 1 5 Gbps`, `Gen 2 10 Gbps`, `Gen 2x2 20 Gbps`) alongside underlying SATA/NVMe bridge speeds (e.g., `USB 3.2 Gen 1 (5 Gbps) | SATA II (3.0 Gb/s)`) when available.
+  - **Per-Drive S.M.A.R.T. Attribute Tables**: Reads 512-byte vendor SMART sectors via `IOCTL_STORAGE_PREDICT_FAIL` / SCSI-ATA pass-through and organizes decoded attributes cleanly into separate tables per physical drive with search filtering.
+
+- **Prioritized Multi-GPU & Display Telemetry**
+  - Prioritizes discrete and integrated hardware GPUs (**NVIDIA**, **AMD**, **Intel**) before virtual/secondary display adapters (such as Parsec Virtual Display Adapter or Microsoft Basic Display Driver).
+  - Queries per-adapter DXGI `AdapterLuid` 3D engine utilization via `pdh.dll` (`\GPU Engine(*engtype_3D*)\Utilization Percentage`), VRAM, driver versions/dates, and connected monitor resolution & refresh rates.
+
+- **Processor (CPU), NPU & Memory (RAM)**
+  - Architecture codename detection, socket, physical/logical core counts, base & boost clocks, L2/L3 cache sizes, hardware virtualization firmware status, per-core live utilization bars, and dedicated NPU detection when present.
+  - Memory slot population, generation (`DDR3` / `DDR4` / `DDR5`), capacity, speed, manufacturer, part number, and serial number.
+
+- **Network & Wi-Fi Diagnostics**
+  - **Wi-Fi Telemetry**: Active SSID, protocol generation (e.g., `Wi-Fi 6 / 802.11ax`), security/authentication type, active band & channel, current link speed & bandwidth, plus adapter-supported protocols and frequency bands from `netsh wlan show drivers`.
+  - **Ethernet & NIC Telemetry**: Physical controller maximum rated speed (from registry `Ndi\params\*SpeedDuplex`), current negotiated link speed (`MSFT_NetAdapter`), IPv4/IPv6, MAC, gateway, DNS servers, and live RX/TX traffic counters.
+
+- **Peripherals, Battery & Bluetooth Specifications**
+  - **Bluetooth Radio & Specifications**: Detects active Bluetooth radio controllers via CfgMgr32 PnP properties and WinRT `BluetoothAdapter` / `Radio` APIs, displaying Bluetooth standard version (from LMP version, e.g., `Bluetooth 5.3`), LMP & HCI versions, SIG vendor ID, radio MAC address, driver version, max extended ad payload size, supported hardware capabilities (BR/EDR, LE, LE 2M PHY, LE Coded PHY, Extended Advertising, Secure Connections, Roles), and active Windows profiles/services.
+  - **Battery Intelligence**: State of charge, Battery Health (SOH) & wear percentage, design vs. full-charge vs. remaining capacity, voltage, cycle count, manufacture/first-use dates, and Smart Charging / Conservation Mode detection.
+  - **Audio & USB**: Enumerates active sound controllers and connected USB devices.
+
+- **Switchable Light & Dark UI + Report Export**
+  - Syncs with Windows theme preference on launch with a manual theme toggle persisted in `localStorage`.
+  - Exports full diagnostic snapshots as formatted **HTML**, **Plain Text (.txt)**, or **JSON** reports.
 
 ---
 
-## Target Environment & Runtime
+## Distribution Formats (`output/`)
 
-1. **Desktop Shell**: Native **Rust** executable (`tao` + `wry` WebView2 + `rfd`), replacing Electron completely.
-2. **Embedded Python Runtime**: **Python 3.8.10 (AMD64)**
-   - Bundled in `output/python/` with `psutil`, `wmi`, and `pywin32`.
-3. **WebView2 Runtime**: Microsoft Edge WebView2 Runtime (built into Windows 10/11, redistributable on Windows 7/8/8.1).
+Running the build script produces three distribution targets inside `output/` using an embedded Python 3.8.10 runtime (no system Python or Node.js installation required for end users):
+
+1. **Unpacked Folder (`output/SystemDetails.exe`)**
+   - Standalone runtime directory containing `SystemDetails.exe`, `WebView2Loader.dll`, `src/`, `backend/`, and `python/`.
+2. **Windows Installer (`output/SystemDetails_Setup_v1.1.1.exe`)**
+   - NSIS installer with Start Menu and Desktop shortcuts, Apps & Features registration, and uninstaller.
+3. **Portable Single Executable (`output/SystemDetails_Portable_v1.1.1.exe`)**
+   - Self-extracting portable launcher that unpacks runtime files to a temporary directory on startup and cleans up on exit.
 
 ---
 
-## Development Mode (Optional)
+## Development & Building
 
-If you wish to run or modify the source code in development mode:
+### Prerequisites
+- **Rust toolchain** (`cargo` + `rustc` with Windows GNU or MSVC target)
+- **Python 3.8+** (or bundled `output/python/` runtime; dependencies listed in `requirements.txt`: `psutil`, `wmi`, `pywin32`)
+- **NSIS (`makensis`)** for building the Windows installer (`installer.nsi`)
 
-### Launch Development App
-- Double-click `run_dev.bat` (or `run_dev_admin.bat` for elevated mode), or
-- Run in PowerShell:
+### Run in Development Mode
+- Launch via batch helper: `run_dev.bat` (or `run_dev_admin.bat` for elevated UAC session), or
+- Run directly with Cargo:
   ```powershell
   cargo run --release
   ```
 
-### Rebuild the Output Folder
-To rebuild the unpacked app into `output\` after making source modifications:
+### Build All Packages (`v1.1.1`)
 ```powershell
 powershell -ExecutionPolicy Bypass -File ".\build_app.ps1"
 ```
 
 ---
 
-- **Application Publisher**:
-  - Published and maintained by **Mithun-S-0071**. Stamped directly into the PE version metadata, executable company name, copyright notices, and in-app status card.
-- **Dynamic 3-Speed Telemetry Refresh**:
-  - Switchable refresh rates: **High: 0.5s** (real-time default), **Medium: 1.0s**, and **Low: 2.0s**.
-  - Interactive top-bar segmented controls with instant (<50ms) reaction time and session persistence.
-- **100% Safe Native Telemetry (Zero Vulnerable Drivers)**:
-  - Completely free of vulnerable ring-0 drivers (`WinRing0` / `OpenHardwareMonitorLib.dll` removed). Zero Windows Defender alerts.
-  - Native Win32 `IOCTL_STORAGE_PREDICT_FAIL` reads direct S.M.A.R.T. SSD/HDD registers and temperatures.
-  - Native ACPI Thermal Zones (`root/wmi: MSAcpi_ThermalZoneTemperature`) and official graphics drivers.
-- **Administrator by Default**:
-  - Embedded Windows PE manifest (`requestedExecutionLevel: requireAdministrator`) prompts for UAC by default.
-  - Robust Base64 encoded PowerShell elevation fallback.
+## Project Structure
 
----
-
-## Build & Project Structure
-
-```
-├── output/
-│   ├── SystemDetails.exe                 # Compiled Rust desktop executable (Manifest & Signed)
-│   ├── SystemDetails_Portable_v1.1.0.exe # Portable single-file self-extracting executable
-│   ├── SystemDetails_Setup_v1.1.0.exe    # NSIS Windows installer
-│   ├── WebView2Loader.dll                # WebView2 loader runtime library
-│   ├── src/                              # HTML, CSS & JavaScript UI
-│   ├── backend/                          # Python hardware inspection engine
-│   └── python/                           # Embedded Python 3.8.10 runtime
-├── rust/
-│   ├── main.rs                           # Rust desktop shell (tao + wry + IPC + process manager)
-│   ├── portable.rs                       # Portable single-exe extractor & launcher
-│   ├── report.rs                         # HTML / Text / JSON diagnostic report exporter
-│   ├── app.manifest                      # Windows execution level & DPI manifest
-│   └── app.rc                            # Windows icon & version resource script
+```text
 ├── backend/
-│   └── sysinfo_collector.py              # Python hardware inspection engine
-├── logo/                                 # OEM and Vendor SVG vector logos
-├── src/                                  # HTML, CSS & JavaScript UI
-├── Cargo.toml                            # Rust package & dependency manifest
-├── build.rs                              # Resource compiler build script
-├── build_app.ps1                         # Automated unpacked, portable & installer build script
-├── installer.nsi                         # NSIS Windows installer definition
+│   └── sysinfo_collector.py              # Python hardware & WMI/IOCTL telemetry engine
+├── build/                                # App icon and packaging assets
+├── certs/                                # Code-signing helper configs (private keys gitignored)
+├── output/                               # Build output directory (unpacked, portable, installer)
+├── rust/
+│   ├── main.rs                           # Rust WebView2 shell (tao + wry + IPC + elevation)
+│   ├── portable.rs                       # Portable single-file extractor launcher
+│   ├── report.rs                         # HTML, Plain Text, and JSON report generator
+│   ├── app.manifest                      # Windows execution level & DPI awareness manifest
+│   └── app.rc                            # Windows icon & PE version metadata resource
+├── src/
+│   ├── index.html                        # Application layout & tabs
+│   ├── css/style.css                     # Light/Dark themes and responsive styling
+│   ├── js/app.js                         # IPC client, live charts, and DOM rendering
+│   ├── assets/                           # UI icons
+│   └── logo/                             # OEM and hardware vendor SVG logos
+├── Cargo.toml                            # Rust manifest & dependencies
+├── build.rs                              # Windows resource compiler script
+├── build_app.ps1                         # Unpacked, portable, and NSIS installer build script
+├── installer.nsi                         # NSIS Windows installer script
+├── requirements.txt                      # Python backend dependencies
 ├── run_dev.bat                           # Development runner
-└── requirements.txt                      # Python telemetry dependencies (psutil, wmi, pywin32)
+├── run_dev_admin.bat                     # Elevated development runner
+└── sign_binaries.ps1                     # Authenticode binary signing helper
 ```
 
 ---
 
-## License
+## Publisher & License
 
-SystemDetails is free and open source software released under the [MIT License](LICENSE).
-
+- **Publisher**: Mithun-S-0071
+- **License**: Released under the [MIT License](LICENSE).

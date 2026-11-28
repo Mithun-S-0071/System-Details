@@ -49,7 +49,7 @@
         <header class="top-header">
             <div class="header-brand">
                 <div class="brand-logo-frame" id="systemBrandLogoFrame" title="Detected Hardware Manufacturer">
-                    <img id="systemBrandLogo" src="logo/lenovo-2.svg" alt="System Logo">
+                    <img id="systemBrandLogo" src="assets/icon.png" alt="System Logo">
                 </div>
                 <div class="brand-meta">
                     <h1 id="headerSystemName">
@@ -478,28 +478,9 @@
                             <span class="card-title">🔍 S.M.A.R.T. Drive Health & Telemetry</span>
                             <input type="text" id="smartSearchInput" class="search-input" placeholder="Search attributes (e.g. sectors, temp)...">
                         </div>
+                        <div id="smartDriveTabs" class="smart-drive-tabs"></div>
                         <div id="smartTableNotice" class="spec-label" style="margin-bottom: 8px;"></div>
-                        <div class="smart-table-container">
-                            <table class="smart-table">
-                                <thead>
-                                    <tr>
-                                        <th>ID</th>
-                                        <th>Hex</th>
-                                        <th>Attribute Name</th>
-                                        <th>Current</th>
-                                        <th>Worst</th>
-                                        <th>Threshold</th>
-                                        <th>Raw Value</th>
-                                        <th>Status</th>
-                                    </tr>
-                                </thead>
-                                <tbody id="smartTableBody">
-                                    <tr>
-                                        <td colspan="8" style="text-align: center; color: var(--text-muted);">No SMART data loaded yet</td>
-                                    </tr>
-                                </tbody>
-                            </table>
-                        </div>
+                        <div id="smartTablesContainer"></div>
                     </div>
                 </section>
 
@@ -555,7 +536,7 @@
                             <span class="card-title">📡 Wi-Fi Live Telemetry & Data Usage</span>
                             <div style="display: flex; gap: 8px; align-items: center;">
                                 <span class="card-badge" id="badgeWifiState">Connected</span>
-                                <span class="card-badge" id="badgeWifiSpeed">600 Mbps</span>
+                                <span class="card-badge" id="badgeWifiSpeed">-- Mbps</span>
                             </div>
                         </div>
                         <div class="gauges-card-row" style="grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));">
@@ -577,7 +558,33 @@
                             <div class="gauge-item" style="padding: 14px; background: rgba(255,255,255,0.02); border-radius: 8px; border: 1px solid var(--border-subtle);">
                                 <span class="gauge-label" style="font-size: 0.8rem; text-transform: uppercase; color: var(--text-muted);">Link Speed & State</span>
                                 <span id="valWifiLinkState" style="font-size: 1.4rem; font-weight: 700; color: var(--accent-cyan); margin: 6px 0;">Active</span>
-                                <span class="gauge-sub-chip" id="valWifiLinkSpeed">600 Mbps</span>
+                                <span class="gauge-sub-chip" id="valWifiLinkSpeed">-- Mbps</span>
+                            </div>
+                        </div>
+                        <div class="spec-list" id="wifiTechSpecsList" style="margin-top: 16px;">
+                            <div class="spec-row" id="rowWifiSsid">
+                                <span class="spec-label">Connected Network (SSID)</span>
+                                <span class="spec-val" id="valWifiSsidSignal">--</span>
+                            </div>
+                            <div class="spec-row" id="rowWifiProtocol">
+                                <span class="spec-label">Wi-Fi Protocol</span>
+                                <span class="spec-val" id="valWifiProtocol" style="color: var(--accent-cyan); font-weight: 700;">--</span>
+                            </div>
+                            <div class="spec-row" id="rowWifiSecurity">
+                                <span class="spec-label">Security Type</span>
+                                <span class="spec-val" id="valWifiSecurity">--</span>
+                            </div>
+                            <div class="spec-row" id="rowWifiBandwidth">
+                                <span class="spec-label">Current Band & Bandwidth</span>
+                                <span class="spec-val" id="valWifiBandwidth">--</span>
+                            </div>
+                            <div class="spec-row" id="rowWifiSupportedProtocols" style="display: none;">
+                                <span class="spec-label">Card Supported Protocols</span>
+                                <span class="spec-val" id="valWifiSupportedProtocols">--</span>
+                            </div>
+                            <div class="spec-row" id="rowWifiSupportedBands" style="display: none;">
+                                <span class="spec-label">Card Supported Bands</span>
+                                <span class="spec-val" id="valWifiSupportedBands">--</span>
                             </div>
                         </div>
                     </div>
@@ -733,6 +740,17 @@
                                 </div>
                             </div>
                         </div>
+                    </div>
+
+                    <div class="card" id="bluetoothCard" style="margin-bottom: 18px;">
+                        <div class="card-header">
+                            <span class="card-title">📶 Bluetooth Radio & Specifications</span>
+                            <div style="display: flex; gap: 8px; align-items: center;">
+                                <span class="card-badge" id="badgeBluetoothVersion">--</span>
+                                <span class="card-badge" id="badgeBluetoothState">--</span>
+                            </div>
+                        </div>
+                        <div id="btAdaptersContainer"></div>
                     </div>
 
                     <div class="grid-row">

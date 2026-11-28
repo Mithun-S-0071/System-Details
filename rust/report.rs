@@ -145,15 +145,19 @@ pub fn generate_html_report(data: &Value) -> String {
     // GPU cards
     let mut gpu_cards = String::new();
     let gpus = get_arr(g, "gpus");
-    for gpu in gpus {
+    for (idx, gpu) in gpus.iter().enumerate() {
         let vendor = str_field(gpu, "vendor", "GPU");
+        let gpu_idx = gpu.get("gpuIndex").and_then(|v| v.as_u64()).unwrap_or(idx as u64);
+        let role = str_field(gpu, "role", "");
         let v_upper = vendor.to_uppercase();
         let badge_color = if v_upper.contains("NVIDIA") {
             "#10b981"
         } else if v_upper.contains("AMD") {
             "#ef4444"
-        } else {
+        } else if v_upper.contains("INTEL") {
             "#38bdf8"
+        } else {
+            "#94a3b8"
         };
         let load_str = match gpu.get("load") {
             Some(v) if !v.is_null() => format!("{}%", v),
@@ -161,12 +165,12 @@ pub fn generate_html_report(data: &Value) -> String {
         };
         let temp_str = match gpu.get("temperature") {
             Some(v) if !v.is_null() && v.as_f64().unwrap_or(0.0) != 0.0 => format!("{} °C", v),
-            _ => "Standby / Optimus".to_string(),
+            _ => if role.contains("Secondary") { "N/A".to_string() } else { "Standby / Optimus".to_string() },
         };
         gpu_cards.push_str(&format!(
             "<div class=\"card subcard\">
             <div class=\"card-header\">
-                <span class=\"card-title\">🎮 {}</span>
+                <span class=\"card-title\">🎮 GPU {}: {}</span>
                 <span class=\"badge\" style=\"background: rgba(255,255,255,0.06); color: {color}; border: 1px solid {color}40;\">{}</span>
             </div>
             <div class=\"spec-grid\">
@@ -178,8 +182,9 @@ pub fn generate_html_report(data: &Value) -> String {
                 <div class=\"spec-row\"><span class=\"label\">Refresh Rate</span><span class=\"val\">{}</span></div>
             </div>
         </div>",
+            gpu_idx,
             escape_html(str_field(gpu, "name", "")),
-            escape_html(vendor),
+            escape_html(if role.contains("Secondary") { "Secondary / Virtual" } else { vendor }),
             escape_html(str_field(gpu, "vramFormatted", "Dynamic")),
             escape_html(&load_str),
             escape_html(&temp_str),
@@ -244,13 +249,13 @@ pub fn generate_html_report(data: &Value) -> String {
                     .unwrap_or(0.0);
                 format!("{}% ({}% wear)", hp, wear)
             } else {
-                str_field(d, "health", "Good").to_string()
+                str_field(d, "health", "N/A").to_string()
             }
         } else {
-            str_field(d, "health", "Good").to_string()
+            str_field(d, "health", "Unknown").to_string()
         };
 
-        let tbw = {
+        let endurance_or_reallocated = if is_ssd {
             let fmt = str_field(d, "tbwFormatted", "N/A");
             if fmt != "N/A" {
                 fmt.to_string()
@@ -259,7 +264,13 @@ pub fn generate_html_report(data: &Value) -> String {
             } else {
                 "N/A".to_string()
             }
+        } else {
+            format!(
+                "Reallocated: {}",
+                str_field(d, "reallocatedSectorsFormatted", "N/A")
+            )
         };
+        let linked_speed = str_field(d, "linkedSpeed", "N/A");
         let poh = {
             let fmt = str_field(d, "powerOnTimeFormatted", "N/A");
             if fmt != "N/A" {
@@ -282,14 +293,22 @@ pub fn generate_html_report(data: &Value) -> String {
         };
         let status = str_field(d, "status", "OK");
         let status_cls = if status == "OK" { "badge-ok" } else { "badge-warn" };
+        let health_cls = if health_display.eq_ignore_ascii_case("Bad") {
+            "badge-warn"
+        } else if health_display.eq_ignore_ascii_case("Caution") {
+            "badge-warn"
+        } else {
+            "badge-ok"
+        };
 
         disk_rows.push_str(&format!(
             "<tr>
             <td><strong>Disk {}</strong></td>
             <td>{}</td>
             <td><span class=\"badge badge-accent\">{} • {}</span></td>
+            <td>{}</td>
             <td><strong>{}</strong></td>
-            <td><span class=\"badge badge-ok\">{}</span></td>
+            <td><span class=\"badge {}\">{}</span></td>
             <td><span style=\"color: #38bdf8; font-weight: 600;\">{}</span></td>
             <td>{}</td>
             <td>{}</td>
@@ -298,10 +317,12 @@ pub fn generate_html_report(data: &Value) -> String {
             val_str(d, "index", "0"),
             escape_html(str_field(d, "model", "")),
             escape_html(str_field(d, "mediaType", "Disk")),
-            escape_html(str_field(d, "busType", "NVMe")),
+            escape_html(str_field(d, "busType", "Internal")),
+            escape_html(linked_speed),
             escape_html(str_field(d, "sizeFormatted", "N/A")),
+            health_cls,
             escape_html(&health_display),
-            escape_html(&tbw),
+            escape_html(&endurance_or_reallocated),
             escape_html(&poh),
             escape_html(&cycles),
             status_cls,
@@ -449,6 +470,65 @@ pub fn generate_html_report(data: &Value) -> String {
         "<div style=\"color: #94a3b8; padding: 12px;\">Desktop AC Power Supply detected (No rechargeable battery present)</div>".to_string()
     };
 
+    let bt = get_obj(p, "bluetooth", &empty);
+    let bt_adapters = get_arr(bt, "adapters");
+    let bt_html = if !bt_adapters.is_empty() {
+        let mut cards = String::new();
+        for ad in bt_adapters {
+            let feats: Vec<String> = get_arr(ad, "features")
+                .iter()
+                .filter_map(|v| v.as_str().map(escape_html))
+                .collect();
+            let profs: Vec<String> = get_arr(ad, "profiles")
+                .iter()
+                .filter_map(|v| v.as_str().map(escape_html))
+                .collect();
+            let feat_row = if !feats.is_empty() {
+                format!("<div class=\"spec-row\"><span class=\"label\">Supported Features</span><span class=\"val\">{}</span></div>", feats.join(", "))
+            } else {
+                String::new()
+            };
+            let prof_row = if !profs.is_empty() {
+                format!("<div class=\"spec-row\"><span class=\"label\">Supported Profiles</span><span class=\"val\">{}</span></div>", profs.join(", "))
+            } else {
+                String::new()
+            };
+            cards.push_str(&format!(
+                "<div class=\"spec-grid\" style=\"margin-bottom: 12px;\">
+                    <div class=\"spec-row\"><span class=\"label\">Adapter</span><span class=\"val\"><strong>{}</strong></span></div>
+                    <div class=\"spec-row\"><span class=\"label\">Bluetooth Version</span><span class=\"val\"><strong>{}</strong></span></div>
+                    <div class=\"spec-row\"><span class=\"label\">Manufacturer</span><span class=\"val\">{}</span></div>
+                    <div class=\"spec-row\"><span class=\"label\">LMP / HCI Version</span><span class=\"val\">LMP {} • HCI {}</span></div>
+                    <div class=\"spec-row\"><span class=\"label\">MAC Address</span><span class=\"val\"><code>{}</code></span></div>
+                    <div class=\"spec-row\"><span class=\"label\">Driver Version</span><span class=\"val\">{}</span></div>
+                    {}{}
+                </div>",
+                escape_html(str_field(ad, "name", "Bluetooth Adapter")),
+                escape_html(str_field(ad, "bluetoothVersion", "N/A")),
+                escape_html(str_field(ad, "manufacturer", "Unknown")),
+                escape_html(str_field(ad, "lmpVersion", "N/A")),
+                escape_html(str_field(ad, "hciVersion", "N/A")),
+                escape_html(str_field(ad, "macAddress", "N/A")),
+                escape_html(str_field(ad, "driverVersion", "N/A")),
+                feat_row,
+                prof_row
+            ));
+        }
+        format!(
+            "<div class=\"card\" style=\"margin-bottom: 20px;\">
+                <div class=\"card-header\">
+                    <span class=\"card-title\">📶 Bluetooth Radio & Specifications</span>
+                    <span class=\"badge badge-ok\">{}</span>
+                </div>
+                {}
+            </div>",
+            escape_html(str_field(&bt_adapters[0], "bluetoothVersion", "Detected")),
+            cards
+        )
+    } else {
+        String::new()
+    };
+
     let wifi = n.get("wifi").filter(|v| v.is_object());
     let wifi_connected = wifi.map(|w| bool_field(w, "connected")).unwrap_or(false);
     let wifi_html = if let Some(w) = wifi {
@@ -456,6 +536,17 @@ pub fn generate_html_report(data: &Value) -> String {
             Some(sp) if sp > 0 => format!("{} Mbps", sp),
             _ => "Active".to_string(),
         };
+        let sup_proto = str_field(w, "supportedProtocols", "");
+        let sup_bands = str_field(w, "supportedBandwidths", "");
+        let extra_wifi = format!(
+            "{}{}",
+            if !sup_proto.is_empty() {
+                format!("<div class=\"spec-row\"><span class=\"label\">Supported Protocols</span><span class=\"val\">{}</span></div>", escape_html(sup_proto))
+            } else { String::new() },
+            if !sup_bands.is_empty() {
+                format!("<div class=\"spec-row\"><span class=\"label\">Supported Bands</span><span class=\"val\">{}</span></div>", escape_html(sup_bands))
+            } else { String::new() }
+        );
         format!(
             "<div class=\"metrics-row\" style=\"margin-bottom: 12px;\">
                 <div class=\"metric-box\"><div class=\"metric-label\">Wi-Fi Transferred</div><div class=\"metric-val\" style=\"color: #38bdf8;\">{}</div></div>
@@ -464,13 +555,21 @@ pub fn generate_html_report(data: &Value) -> String {
             </div>
             <div class=\"spec-grid\">
                 <div class=\"spec-row\"><span class=\"label\">Interface Name</span><span class=\"val\"><strong>{}</strong></span></div>
+                <div class=\"spec-row\"><span class=\"label\">Protocol</span><span class=\"val\">{}</span></div>
+                <div class=\"spec-row\"><span class=\"label\">Security Type</span><span class=\"val\">{}</span></div>
+                <div class=\"spec-row\"><span class=\"label\">Current Bandwidth</span><span class=\"val\">{}</span></div>
                 <div class=\"spec-row\"><span class=\"label\">Link Speed</span><span class=\"val\">{}</span></div>
+                {}
             </div>",
             escape_html(str_field(w, "totalFormatted", "--")),
             escape_html(str_field(w, "recvFormatted", "--")),
             escape_html(str_field(w, "sentFormatted", "--")),
             escape_html(str_field(w, "interface", "Wi-Fi")),
+            escape_html(str_field(w, "protocol", "N/A")),
+            escape_html(str_field(w, "securityType", "N/A")),
+            escape_html(str_field(w, "currentBandwidth", "N/A")),
             escape_html(&speed_str),
+            extra_wifi,
         )
     } else {
         String::new()
@@ -478,11 +577,23 @@ pub fn generate_html_report(data: &Value) -> String {
 
     let mut nic_rows = String::new();
     for nic in get_arr(n, "interfaces") {
+        let ctrl_spd = str_field(nic, "controllerMaxSpeed", "");
+        let link_spd = str_field(nic, "currentLinkSpeed", "");
+        let spd_extra = if !ctrl_spd.is_empty() || !link_spd.is_empty() {
+            format!(
+                " • Max: {} • Link: {}",
+                if ctrl_spd.is_empty() { "N/A" } else { ctrl_spd },
+                if link_spd.is_empty() { "N/A" } else { link_spd }
+            )
+        } else {
+            String::new()
+        };
         nic_rows.push_str(&format!(
-            "<div class=\"spec-row\"><span class=\"label\">{}</span><span class=\"val\"><code>{}</code> ({})</span></div>",
+            "<div class=\"spec-row\"><span class=\"label\">{}</span><span class=\"val\"><code>{}</code> ({}){}</span></div>",
             escape_html(str_field(nic, "description", "")),
             escape_html(str_field(nic, "ipv4", "")),
             escape_html(str_field(nic, "macAddress", "")),
+            escape_html(&spd_extra),
         ));
     }
 
@@ -705,9 +816,10 @@ pub fn generate_html_report(data: &Value) -> String {
                     <th>Disk</th>
                     <th>Model Name</th>
                     <th>Type / Bus</th>
+                    <th>Link Speed</th>
                     <th>Capacity</th>
                     <th>Health</th>
-                    <th>TBW</th>
+                    <th>TBW / Reallocated</th>
                     <th>Power-On Time</th>
                     <th>Power Cycles</th>
                     <th>Status</th>
@@ -756,6 +868,8 @@ pub fn generate_html_report(data: &Value) -> String {
             </div>
         </div>
     </div>
+
+    {bt_html}
 
     <div class="footer">
         Hardware Intelligence & System Diagnostics • Generated for {comp_name} • Publisher: <strong>Mithun-S-0071</strong>
@@ -811,7 +925,7 @@ pub fn generate_html_report(data: &Value) -> String {
         total_slots = m.get("totalSlots").and_then(|v| v.as_u64()).unwrap_or(2),
         memory_rows = memory_rows,
         disk_rows = if disk_rows.is_empty() {
-            "<tr><td colspan=\"9\">No storage disks detected</td></tr>".to_string()
+            "<tr><td colspan=\"10\">No storage disks detected</td></tr>".to_string()
         } else {
             disk_rows
         },
@@ -826,6 +940,7 @@ pub fn generate_html_report(data: &Value) -> String {
         wifi_status = if wifi_connected { "Wi-Fi Connected" } else { "Network Active" },
         wifi_html = wifi_html,
         nic_rows = nic_rows,
+        bt_html = bt_html,
     )
 }
 
@@ -914,22 +1029,33 @@ pub fn generate_text_report(data: &Value) -> String {
     lines.push("".into());
     lines.push("[STORAGE DISKS & DRIVES]".into());
     for d in get_arr(s, "disks") {
+        let is_ssd = str_field(d, "mediaType", "").eq_ignore_ascii_case("SSD");
         lines.push(format!(
-            "  Disk {}: {} | Type: {} | Bus: {} | Size: {} | Status: {}",
+            "  Disk {}: {} | Type: {} | Bus: {} | Link Speed: {} | Size: {} | Status: {}",
             val_str(d, "index", "0"),
             str_field(d, "model", ""),
             str_field(d, "mediaType", ""),
             str_field(d, "busType", ""),
+            str_field(d, "linkedSpeed", "N/A"),
             str_field(d, "sizeFormatted", ""),
             str_field(d, "status", "")
         ));
-        if let Some(hp) = d.get("ssdHealthPercent").and_then(|v| v.as_f64()) {
-            let wear = d.get("ssdWearPercent").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            lines.push(format!("    Health:                   {}% ({}% wear)", hp, wear));
-        }
-        let tbw = str_field(d, "tbwFormatted", "N/A");
-        if tbw != "N/A" {
-            lines.push(format!("    Total Host Written (TBW): {}", tbw));
+        if is_ssd {
+            if let Some(hp) = d.get("ssdHealthPercent").and_then(|v| v.as_f64()) {
+                let wear = d.get("ssdWearPercent").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                lines.push(format!("    Remaining Health:         {}% ({}% wear)", hp, wear));
+            }
+            let tbw = str_field(d, "tbwFormatted", "N/A");
+            if tbw != "N/A" {
+                lines.push(format!("    Total Host Written (TBW): {}", tbw));
+            }
+        } else {
+            lines.push(format!("    HDD Health Status:        {}", str_field(d, "health", "Unknown")));
+            lines.push(format!("    Reallocated Sectors:      {}", str_field(d, "reallocatedSectorsFormatted", "N/A")));
+            let rpm = str_field(d, "rotationRateFormatted", "");
+            if !rpm.is_empty() {
+                lines.push(format!("    Rotation Rate:            {}", rpm));
+            }
         }
         let poh = str_field(d, "powerOnTimeFormatted", "N/A");
         if poh != "N/A" {
@@ -1032,6 +1158,30 @@ pub fn generate_text_report(data: &Value) -> String {
         }
     } else {
         lines.push("No Battery Detected (Desktop AC Power Supply)".into());
+    }
+
+    let bt = get_obj(p, "bluetooth", &empty);
+    let bt_adapters = get_arr(bt, "adapters");
+    if !bt_adapters.is_empty() {
+        lines.push("".into());
+        lines.push("[BLUETOOTH RADIO & SPECIFICATIONS]".into());
+        for ad in bt_adapters {
+            lines.push(format!("Adapter:           {}", str_field(ad, "name", "Bluetooth Adapter")));
+            lines.push(format!("Bluetooth Version: {}", str_field(ad, "bluetoothVersion", "N/A")));
+            lines.push(format!("Manufacturer:      {}", str_field(ad, "manufacturer", "Unknown")));
+            lines.push(format!("LMP / HCI Version: LMP {} / HCI {}", str_field(ad, "lmpVersion", "N/A"), str_field(ad, "hciVersion", "N/A")));
+            lines.push(format!("MAC Address:       {}", str_field(ad, "macAddress", "N/A")));
+            lines.push(format!("Driver Version:    {} ({})", str_field(ad, "driverVersion", "N/A"), str_field(ad, "driverProvider", "N/A")));
+            lines.push(format!("Radio State:       {}", str_field(ad, "radioState", "OK")));
+            let feats: Vec<&str> = get_arr(ad, "features").iter().filter_map(|v| v.as_str()).collect();
+            if !feats.is_empty() {
+                lines.push(format!("Capabilities:      {}", feats.join(", ")));
+            }
+            let profs: Vec<&str> = get_arr(ad, "profiles").iter().filter_map(|v| v.as_str()).collect();
+            if !profs.is_empty() {
+                lines.push(format!("Profiles/Services: {}", profs.join(", ")));
+            }
+        }
     }
 
     lines.push("".into());

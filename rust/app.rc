@@ -2,8 +2,8 @@
 1 24 "rust/app.manifest"
 
 1 VERSIONINFO
-FILEVERSION 1,1,0,0
-PRODUCTVERSION 1,1,0,0
+FILEVERSION 1,1,1,0
+PRODUCTVERSION 1,1,1,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -16,12 +16,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Mithun-S-0071"
             VALUE "FileDescription", "Hardware Intelligence & System Diagnostics"
-            VALUE "FileVersion", "1.1.0.0"
+            VALUE "FileVersion", "1.1.1.0"
             VALUE "InternalName", "SystemDetails"
             VALUE "LegalCopyright", "Copyright (c) Mithun-S-0071. MIT License."
             VALUE "OriginalFilename", "SystemDetails.exe"
             VALUE "ProductName", "SystemDetails"
-            VALUE "ProductVersion", "1.1.0.0"
+            VALUE "ProductVersion", "1.1.1.0"
         END
     END
     BLOCK "VarFileInfo"

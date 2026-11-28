@@ -6,6 +6,7 @@ if (Test-Path $cargoBin) { $env:Path = "$cargoBin;$env:Path" }
 
 $winLibsDirs = @(
     "$env:LOCALAPPDATA\Microsoft\WinGet\Links",
+    "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\BrechtSanders.WinLibs.POSIX.UCRT_Microsoft.Winget.Source_8wekyb3d8bbwe\mingw64\bin",
     "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\BrechtSanders.WinLibs.POSIX.MSVCRT_Microsoft.Winget.Source_8wekyb3d8bbwe\mingw64\bin",
     "C:\ProgramData\mingw64\mingw64\bin"
 )
@@ -78,7 +79,7 @@ if ((Test-Path ".\sign_binaries.ps1") -and (Test-Path ".\certs\Mithun-S-0071.pfx
     powershell -ExecutionPolicy Bypass -File ".\sign_binaries.ps1" -FilePath $outExe
 }
 
-# 5. Build Portable Single Executable (SystemDetails_Portable_v1.1.0.exe)
+# 5. Build Portable Single Executable (SystemDetails_Portable_v1.1.1.exe)
 Write-Host "Packing portable payload archive (.\target\portable_payload.tar.gz)..."
 $pyScript = @"
 import os, tarfile
@@ -97,32 +98,32 @@ if ($LASTEXITCODE -ne 0) {
     throw "Failed to create portable payload archive"
 }
 
-Write-Host "Compiling Portable Single Executable (SystemDetails_Portable_v1.1.0.exe)..."
+Write-Host "Compiling Portable Single Executable (SystemDetails_Portable_v1.1.1.exe)..."
 cargo build --release --bin SystemDetails_Portable --features portable
 if ($LASTEXITCODE -ne 0) {
     throw "Cargo portable build failed with exit code $LASTEXITCODE"
 }
 
-$portableOut = ".\output\SystemDetails_Portable_v1.1.0.exe"
+$portableOut = ".\output\SystemDetails_Portable_v1.1.1.exe"
 Copy-Item -Path ".\target\release\SystemDetails_Portable.exe" -Destination $portableOut -Force
 if ((Test-Path ".\sign_binaries.ps1") -and (Test-Path ".\certs\Mithun-S-0071.pfx")) {
     Write-Host "Applying Authenticode Signature to $portableOut..."
     powershell -ExecutionPolicy Bypass -File ".\sign_binaries.ps1" -FilePath $portableOut
 }
 
-# 6. Build Windows Installer via NSIS (SystemDetails_Setup_v1.1.0.exe)
+# 6. Build Windows Installer via NSIS (SystemDetails_Setup_v1.1.1.exe)
 $makensis = Get-Command makensis.exe -ErrorAction SilentlyContinue
 if (!$makensis) {
     throw "makensis.exe not found in PATH or $nsisDir"
 }
 
-Write-Host "Building Windows Installer via NSIS (SystemDetails_Setup_v1.1.0.exe)..."
+Write-Host "Building Windows Installer via NSIS (SystemDetails_Setup_v1.1.1.exe)..."
 & $makensis.Source /V2 ".\installer.nsi"
 if ($LASTEXITCODE -ne 0) {
     throw "NSIS installer build failed with exit code $LASTEXITCODE"
 }
 
-$setupOut = ".\output\SystemDetails_Setup_v1.1.0.exe"
+$setupOut = ".\output\SystemDetails_Setup_v1.1.1.exe"
 if ((Test-Path ".\sign_binaries.ps1") -and (Test-Path ".\certs\Mithun-S-0071.pfx")) {
     Write-Host "Applying Authenticode Signature to $setupOut..."
     powershell -ExecutionPolicy Bypass -File ".\sign_binaries.ps1" -FilePath $setupOut

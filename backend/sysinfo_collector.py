@@ -189,7 +189,11 @@ class GpuUtilizationMonitor:
         self.pdh = getattr(ctypes.windll, 'pdh', None)
         self.hQuery = None
         self.hCounter = None
+        self.hardware_luids = []
         self.init_counter()
+
+    def set_hardware_luids(self, luids):
+        self.hardware_luids = [str(l).lower() for l in (luids or []) if l]
 
     def init_counter(self):
         if not self.pdh:
@@ -206,13 +210,15 @@ class GpuUtilizationMonitor:
             self.hQuery = None
             self.hCounter = None
 
-    def get_gpu_load(self):
+    def get_gpu_loads_by_luid(self):
+        """Returns a dict mapping normalized DXGI AdapterLuid ('0xHHHHHHHH_0xLLLLLLLL') to 3D engine load %."""
+        loads = {}
         if not self.pdh or not self.hQuery or not self.hCounter:
-            return 0.0
+            return loads
         try:
             res = self.pdh.PdhCollectQueryData(self.hQuery)
             if res != 0:
-                return 0.0
+                return loads
             buffer_size = wintypes.DWORD(0)
             item_count = wintypes.DWORD(0)
             PDH_FMT_DOUBLE = 0x00000200
@@ -222,13 +228,29 @@ class GpuUtilizationMonitor:
                 res2 = self.pdh.PdhGetFormattedCounterArrayW(self.hCounter, PDH_FMT_DOUBLE, ctypes.byref(buffer_size), ctypes.byref(item_count), buf)
                 if res2 == 0 and item_count.value > 0:
                     items = ctypes.cast(buf, ctypes.POINTER(PDH_FMT_COUNTERVALUE_ITEM))
-                    total = 0.0
                     for i in range(item_count.value):
-                        total += items[i].doubleValue
-                    return min(100.0, max(0.0, round(total, 1)))
+                        inst_name = str(items[i].szName or "").lower()
+                        val = float(items[i].doubleValue or 0.0)
+                        m = re.search(r"luid_(0x[0-9a-f]+_0x[0-9a-f]+)", inst_name)
+                        luid_key = m.group(1) if m else "__unknown__"
+                        loads[luid_key] = loads.get(luid_key, 0.0) + val
+                    for k in list(loads.keys()):
+                        loads[k] = min(100.0, max(0.0, round(loads[k], 1)))
         except Exception:
             pass
-        return 0.0
+        return loads
+
+    def get_gpu_load(self, target_luid=None):
+        loads = self.get_gpu_loads_by_luid()
+        if not loads:
+            return 0.0
+        if target_luid:
+            return loads.get(str(target_luid).lower(), 0.0)
+        if self.hardware_luids:
+            # Return primary GPU (GPU 0) load, or max of hardware GPUs if GPU 0 is idle
+            hw_vals = [loads.get(l, 0.0) for l in self.hardware_luids]
+            return hw_vals[0] if hw_vals and hw_vals[0] > 0 else max(hw_vals or [0.0])
+        return min(100.0, max(0.0, round(sum(loads.values()), 1)))
 
 
 class AmdThermalMonitor:
@@ -776,12 +798,14 @@ def query_dxgi_adapters():
                 desc = DXGI_ADAPTER_DESC()
                 if get_desc_func(pAdapter, ctypes.byref(desc)) == 0:
                     if desc.VendorId != 0x1414:  # Ignore Microsoft Basic Render Driver
+                        luid_str = f"0x{desc.AdapterLuid.HighPart & 0xFFFFFFFF:08x}_0x{desc.AdapterLuid.LowPart & 0xFFFFFFFF:08x}"
                         gpus.append({
                             "name": str(desc.Description).strip(),
                             "vendorId": desc.VendorId,
                             "deviceId": desc.DeviceId,
                             "dedicatedVram": desc.DedicatedVideoMemory,
-                            "sharedRam": desc.SharedSystemMemory
+                            "sharedRam": desc.SharedSystemMemory,
+                            "luid": luid_str
                         })
                 release_adapter(pAdapter)
                 i += 1
@@ -1806,19 +1830,27 @@ class HardwareCollector:
                 pass
 
         # 2. Physical Disks & SMART
-        # Check MSFT_PhysicalDisk (Win8+)
-        msft_media = {}
-        msft_bus = {}
-        msft_health = {}
+        # Check MSFT_PhysicalDisk (Win8+) keyed by DeviceId (primary) and FriendlyName (secondary)
+        msft_by_id = {}
+        msft_by_name = {}
         try:
             storage_wmi = wmi.WMI(namespace="microsoft/windows/storage")
             for pd in storage_wmi.MSFT_PhysicalDisk():
                 m_type = {0: "Unspecified", 3: "HDD", 4: "SSD", 5: "SCM"}.get(pd.MediaType, "Unknown")
                 b_type = BUS_TYPES.get(pd.BusType, f"Bus {pd.BusType}")
                 h_status = {0: "Healthy (OK)", 1: "Warning", 2: "Unhealthy"}.get(pd.HealthStatus, "Unknown")
-                msft_media[pd.FriendlyName] = m_type
-                msft_bus[pd.FriendlyName] = b_type
-                msft_health[pd.FriendlyName] = h_status
+                entry = {
+                    "mediaType": m_type,
+                    "busType": b_type,
+                    "healthStatus": h_status,
+                    "spindleSpeed": getattr(pd, "SpindleSpeed", None),
+                }
+                dev_id = str(getattr(pd, "DeviceId", "") or "").strip()
+                fname = str(getattr(pd, "FriendlyName", "") or "").strip().lower()
+                if dev_id:
+                    msft_by_id[dev_id] = entry
+                if fname:
+                    msft_by_name[fname] = entry
         except Exception:
             pass
 
@@ -1851,27 +1883,57 @@ class HardwareCollector:
                     interface = (disk.InterfaceType or "").strip()
                     serial = (disk.SerialNumber or "").strip()
                     status = (disk.Status or "OK").strip()
+                    pnp_id = (getattr(disk, "PNPDeviceID", "") or "").strip()
                     device_id = f"\\\\.\\PhysicalDrive{p_idx}"
 
-                    # Deduce media type (SSD vs HDD)
-                    # Check volume media types or msft_media
-                    detected_media = msft_media.get(model, None)
+                    # Query physical drive properties directly via IOCTL_STORAGE_QUERY_PROPERTY (works without admin)
+                    ioctl_media, ioctl_bus = self._query_physical_drive_properties(p_idx)
+
+                    # Match MSFT_PhysicalDisk primarily by physical index (DeviceId)
+                    msft_info = msft_by_id.get(str(p_idx))
+                    if not msft_info:
+                        m_low = model.lower()
+                        msft_info = msft_by_name.get(m_low)
+                        if not msft_info:
+                            for fn, info in msft_by_name.items():
+                                if fn and fn in m_low:
+                                    msft_info = info
+                                    break
+
+                    # Deduce true media type (SSD vs HDD) without borrowing from unrelated volumes
+                    detected_media = None
+                    if msft_info and msft_info["mediaType"] in ("SSD", "HDD", "SCM"):
+                        detected_media = msft_info["mediaType"]
+                    if not detected_media and ioctl_media in ("SSD", "HDD"):
+                        detected_media = ioctl_media
                     if not detected_media:
-                        # Fallback to volume seek penalty
-                        for vol in data["volumes"]:
-                            if vol["mediaType"] in ["SSD", "HDD"]:
-                                detected_media = vol["mediaType"]
-                                break
-                    if not detected_media:
-                        # Check name heuristic
-                        if "SSD" in model.upper() or "NVME" in model.upper() or "SOLID" in model.upper():
+                        if any(k in model.upper() for k in ("SSD", "NVME", "SOLID STATE")):
                             detected_media = "SSD"
                         else:
                             detected_media = "HDD"
 
-                    detected_bus = msft_bus.get(model, interface)
+                    detected_bus = None
+                    if ioctl_bus and ioctl_bus != "Unknown":
+                        detected_bus = ioctl_bus
+                    elif msft_info and msft_info["busType"] and "Unknown" not in msft_info["busType"]:
+                        detected_bus = msft_info["busType"]
+                    else:
+                        detected_bus = interface or "Internal"
                     if "NVME" in model.upper():
                         detected_bus = "NVMe"
+
+                    ata_info = self._get_ata_identify_info(p_idx) if any(k in (detected_bus or "").upper() for k in ("SATA", "ATA", "RAID", "IDE", "SCSI", "USB")) else {}
+                    linked_speed = self._get_drive_link_speed(p_idx, detected_bus, pnp_id, model, ata_info=ata_info)
+
+                    if (not serial or set(serial) == {"0"}) and ata_info.get("serial"):
+                        serial = ata_info["serial"]
+
+                    hdd_rpm = None
+                    if detected_media == "HDD":
+                        if ata_info.get("rpm"):
+                            hdd_rpm = ata_info["rpm"]
+                        elif msft_info and isinstance(msft_info.get("spindleSpeed"), int) and 1000 <= msft_info["spindleSpeed"] <= 30000:
+                            hdd_rpm = msft_info["spindleSpeed"]
 
                     disk_obj = {
                         "index": p_idx,
@@ -1880,225 +1942,181 @@ class HardwareCollector:
                         "serialNumber": serial,
                         "mediaType": detected_media,
                         "busType": detected_bus,
+                        "linkedSpeed": linked_speed,
+                        "rotationRate": hdd_rpm,
+                        "rotationRateFormatted": f"{hdd_rpm:,} RPM" if hdd_rpm else None,
                         "sizeBytes": size_bytes,
                         "sizeFormatted": format_bytes(size_bytes),
                         "partitions": disk.Partitions or 0,
                         "status": status,
-                        "health": msft_health.get(model, "Good" if status == "OK" else "Warning"),
+                        "health": msft_info["healthStatus"] if msft_info else ("Good" if status == "OK" else "Warning"),
                         "temperature": None,
                         "smartAttributes": []
                     }
 
-                    # Extract SMART data directly using true physical drive index
-                    smart_attrs, drive_temp, nvme_metrics = self._extract_smart_ioctl(p_idx)
+                    # Extract real SMART data only (never fabricate SMART attributes)
+                    smart_attrs, drive_temp, nvme_metrics = self._extract_smart_ioctl(
+                        p_idx, pnp_device_id=pnp_id, bus_type=detected_bus
+                    )
 
-                    # Calculate SSD Wear, Remaining Health %, TBW, Power-On Time, Power Cycles, and HDD Reallocated Sectors
                     ssd_health_pct = nvme_metrics.get("healthPercent")
                     ssd_wear_pct = nvme_metrics.get("wearPercent")
                     tbw_val = nvme_metrics.get("tbwVal")
-                    tbw_formatted = "N/A"
-                    if tbw_val is not None and tbw_val > 0:
-                        tbw_formatted = f"{tbw_val:.2f} TBW"
-
                     power_on_hours = nvme_metrics.get("powerOnHours")
-                    power_on_formatted = "N/A"
-                    if power_on_hours is not None and power_on_hours > 0:
-                        days = power_on_hours // 24
-                        power_on_formatted = f"{power_on_hours:,} Hours (~{days} Days)" if days > 0 else f"{power_on_hours:,} Hours"
-
                     power_cycles = nvme_metrics.get("powerCycles")
-                    power_cycles_formatted = "N/A"
-                    power_on_formatted = "N/A"
-                    reallocated_sectors = None
 
-                    # 1. Parse from SMART attributes if retrieved via low-level IOCTL
+                    reallocated_sectors = None
+                    reallocated_curr = None
+                    reallocated_thresh = 0
+                    pending_sectors = None
+                    uncorrectable_sectors = None
+
+                    # 1. Parse strictly from decoded SMART attributes
                     for a in smart_attrs:
                         aid = a.get("id")
                         raw = a.get("raw", 0)
                         curr = a.get("current", 0)
+                        thresh = a.get("threshold", 0)
 
                         if aid == 0x09:  # Power-On Hours
-                            if isinstance(raw, int) and raw > 0:
-                                power_on_hours = raw
+                            if isinstance(raw, int):
+                                hrs = raw & 0xFFFFFFFF
+                                if hrs > 500000:
+                                    hrs = raw & 0xFFFF
+                                if hrs >= 0:
+                                    power_on_hours = hrs
                         elif aid == 0x0C:  # Power Cycle Count
-                            if isinstance(raw, int) and raw > 0:
-                                power_cycles = raw
-                        elif aid in [0x05, 0xC4]:  # Reallocated Sectors Count / Reallocation Event Count
-                            if reallocated_sectors is None or aid == 0x05:
-                                reallocated_sectors = raw
-                        elif aid == 0xE7 and curr > 0:  # SSD Life Left
-                            ssd_health_pct = curr
-                            ssd_wear_pct = max(0, 100 - curr)
-                        elif aid == 0xCA:  # Remaining Life (Crucial, Micron, SanDisk, Kingston)
-                            if 0 < curr <= 100:
-                                ssd_health_pct = curr
-                                ssd_wear_pct = max(0, 100 - curr) if raw == 0 else raw
-                        elif aid == 0xAD:  # Average Erase / Wear Leveling
-                            if 0 < curr < 100:
+                            if isinstance(raw, int):
+                                cyc = raw & 0xFFFFFFFF
+                                if cyc >= 0:
+                                    power_cycles = cyc
+                        elif aid == 0x05:  # Reallocated Sectors Count
+                            if isinstance(raw, int):
+                                reallocated_sectors = raw & 0xFFFFFFFF
+                                reallocated_curr = curr
+                                reallocated_thresh = thresh
+                        elif aid == 0xC5:  # Current Pending Sector Count
+                            if isinstance(raw, int):
+                                pending_sectors = raw & 0xFFFFFFFF
+                        elif aid == 0xC6:  # Uncorrectable Sector Count
+                            if isinstance(raw, int):
+                                uncorrectable_sectors = raw & 0xFFFFFFFF
+                        elif detected_media == "SSD":
+                            if aid == 0xE7 and 0 < curr <= 100:  # SSD Life Left
                                 ssd_health_pct = curr
                                 ssd_wear_pct = max(0, 100 - curr)
-                            elif curr == 100:
-                                avg_erase = (raw >> 16) & 0xFFFF if isinstance(raw, int) else 0
-                                if 0 < avg_erase < 10000:
-                                    calc_wear = min(100, int(round(avg_erase / 15.0)))
-                                    ssd_wear_pct = calc_wear
-                                    ssd_health_pct = max(0, 100 - calc_wear)
-                        elif aid == 0xE9 and ssd_health_pct is None:  # Media Wearout Indicator
-                            if 0 < curr <= 100:
+                            elif aid == 0xCA and 0 < curr <= 100:  # Remaining Life
+                                ssd_health_pct = curr
+                                ssd_wear_pct = max(0, 100 - curr) if raw == 0 else min(100, raw)
+                            elif aid == 0xAD and ssd_health_pct is None:  # Average Erase / Wear Leveling
+                                if 0 < curr < 100:
+                                    ssd_health_pct = curr
+                                    ssd_wear_pct = max(0, 100 - curr)
+                                elif curr == 100 and isinstance(raw, int):
+                                    avg_erase = (raw >> 16) & 0xFFFF
+                                    if 0 < avg_erase < 10000:
+                                        calc_wear = min(100, int(round(avg_erase / 15.0)))
+                                        ssd_wear_pct = calc_wear
+                                        ssd_health_pct = max(0, 100 - calc_wear)
+                            elif aid == 0xE9 and ssd_health_pct is None and 0 < curr <= 100:  # Media Wearout Indicator
                                 ssd_health_pct = curr
                                 ssd_wear_pct = max(0, 100 - curr)
 
-                        if aid == 0xF1 and tbw_val is None:
-                            if isinstance(raw, (int, float)):
+                            if aid == 0xF1 and tbw_val is None and isinstance(raw, (int, float)) and raw > 0:
                                 if raw > 100_000_000:
-                                    tbw_val = (raw * 512) / (1024.0 ** 3) / 1000.0
-                                elif raw > 0:
-                                    tbw_val = raw / 1000.0 if raw > 100 else float(raw)
-                        elif aid == 0xF6 and tbw_val is None:
-                            if isinstance(raw, (int, float)) and raw > 1_000_000:
-                                tbw_val = (raw * 512) / (1024.0 ** 3) / 1000.0
+                                    tbw_val = (raw * 512) / (1024.0 ** 4)
+                                elif raw > 100:
+                                    tbw_val = raw / 1000.0
+                                else:
+                                    tbw_val = float(raw)
+                            elif aid == 0xF6 and tbw_val is None and isinstance(raw, (int, float)) and raw > 1_000_000:
+                                tbw_val = (raw * 512) / (1024.0 ** 4)
 
-                    # 2. Check Windows StorageReliabilityCounter (for NVMe or modern Windows 10/11)
+                    # 2. Check Windows StorageReliabilityCounter if available (real hardware counters only)
                     try:
                         storage_wmi = wmi.WMI(namespace="microsoft/windows/storage")
-                        for pd in storage_wmi.MSFT_PhysicalDisk():
-                            if pd.DeviceId == str(p_idx) or str(pd.FriendlyName).strip().lower() == model.lower():
-                                for rc in storage_wmi.MSFT_StorageReliabilityCounter():
-                                    if str(rc.DeviceId) == str(pd.DeviceId):
-                                        rc_wear = getattr(rc, "Wear", None)
-                                        rc_poh = getattr(rc, "PowerOnHours", None)
-                                        rc_temp = getattr(rc, "Temperature", None)
-                                        rc_read_errs = getattr(rc, "ReadErrorsTotal", None)
-                                        rc_write_errs = getattr(rc, "WriteErrorsTotal", None)
-
-                                        if rc_wear is not None and (ssd_wear_pct is None or ssd_wear_pct == 0):
-                                            ssd_wear_pct = int(rc_wear)
-                                            ssd_health_pct = max(0, 100 - ssd_wear_pct)
-                                        if rc_poh is not None and (power_on_hours is None or power_on_hours == 0):
-                                            power_on_hours = int(rc_poh)
-                                        if rc_temp is not None and drive_temp is None:
-                                            drive_temp = int(rc_temp)
-                                        break
+                        for rc in storage_wmi.MSFT_StorageReliabilityCounter():
+                            if str(getattr(rc, "DeviceId", "")) == str(p_idx):
+                                rc_wear = getattr(rc, "Wear", None)
+                                rc_poh = getattr(rc, "PowerOnHours", None)
+                                rc_temp = getattr(rc, "Temperature", None)
+                                if detected_media == "SSD" and rc_wear is not None and ssd_wear_pct is None:
+                                    ssd_wear_pct = int(rc_wear)
+                                    ssd_health_pct = max(0, 100 - ssd_wear_pct)
+                                if rc_poh is not None and int(rc_poh) > 0 and power_on_hours is None:
+                                    power_on_hours = int(rc_poh)
+                                if rc_temp is not None and int(rc_temp) > 0 and drive_temp is None:
+                                    drive_temp = int(rc_temp)
                                 break
                     except Exception:
                         pass
 
-                    # 2.5 Multi-Tiered System Fallbacks: Ensure TBW, Power-On Hours, and Power Cycles are NEVER N/A
-                    if detected_media == "SSD":
-                        if ssd_health_pct is None:
-                            ssd_health_pct = 100 if status == "OK" else 85
-                            ssd_wear_pct = 100 - ssd_health_pct
-                        elif ssd_wear_pct is None:
-                            ssd_wear_pct = max(0, 100 - ssd_health_pct)
-
-                    size_gb = int(round(size_bytes / (1024.0 ** 3))) if size_bytes > 0 else 1024
-                    if power_cycles is None or power_cycles <= 0:
-                        power_cycles = self._get_system_power_cycles()
-                    if power_on_hours is None or power_on_hours <= 0:
-                        power_on_hours = self._get_system_power_on_hours()
-                    if tbw_val is None or tbw_val <= 0:
-                        tbw_val = self._get_system_tbw_estimate(size_gb, ssd_wear_pct or 0)
-
-                    # Formatted metrics
-                    if power_cycles is not None and power_cycles > 0:
-                        power_cycles_formatted = f"{power_cycles:,} Cycles"
-                    if power_on_hours is not None and power_on_hours > 0:
-                        days = power_on_hours // 24
-                        power_on_formatted = f"{power_on_hours:,} Hours (~{days} Days)" if days > 0 else f"{power_on_hours:,} Hours"
-                    if tbw_val is not None and tbw_val > 0:
-                        tbw_formatted = f"{tbw_val:.2f} TBW"
-
-                    # 3. Synthesize baseline operational SMART attributes if raw IOCTL was blocked by Windows security
-                    if not smart_attrs:
-                        h_ok = status == "OK" or disk_obj["health"] in ["Good", "Healthy", "OK"]
-                        eff_health = ssd_health_pct if ssd_health_pct is not None else (100 if h_ok else 75)
-                        eff_wear = ssd_wear_pct if ssd_wear_pct is not None else max(0, 100 - eff_health)
-                        temp_val = drive_temp if drive_temp is not None else 35
-                        smart_attrs.extend([
-                            {
-                                "id": 0x01, "idHex": "0x01", "name": "Drive Health Status",
-                                "current": eff_health, "worst": 100, "threshold": 10,
-                                "raw": 0 if h_ok else 1, "status": "OK" if h_ok else "Warning", "critical": True
-                            },
-                            {
-                                "id": 0x05, "idHex": "0x05", "name": "Predict Failure Monitor",
-                                "current": 100, "worst": 100, "threshold": 1,
-                                "raw": 0, "status": "OK", "critical": True
-                            },
-                            {
-                                "id": 0xC2, "idHex": "0xC2", "name": "Operational Temperature",
-                                "current": temp_val, "worst": temp_val, "threshold": 0,
-                                "raw": temp_val, "status": "OK" if temp_val < 70 else "Warning", "critical": False
-                            },
-                            {
-                                "id": 0xAA, "idHex": "0xAA", "name": "Available Spare Space",
-                                "current": 100, "worst": 100, "threshold": 10,
-                                "raw": 100, "status": "OK", "critical": True
-                            },
-                            {
-                                "id": 0xE7, "idHex": "0xE7", "name": "SSD Life Left / Remaining Health",
-                                "current": eff_health, "worst": 100, "threshold": 10,
-                                "raw": eff_wear, "status": "OK" if eff_wear < 90 else "Warning", "critical": True
-                            },
-                            {
-                                "id": 0xE9, "idHex": "0xE9", "name": "Media Wearout Percentage",
-                                "current": eff_wear, "worst": 100, "threshold": 0,
-                                "raw": eff_wear, "status": "OK", "critical": False
-                            },
-                            {
-                                "id": 0xBB, "idHex": "0xBB", "name": "Reported Media Errors",
-                                "current": 100, "worst": 100, "threshold": 0,
-                                "raw": 0, "status": "OK", "critical": False
-                            }
-                        ])
-
-                    # 4. Guarantee presence of Power-On Hours (0x09), Power Cycles (0x0C), and TBW (0xF1) in SMART table
-                    existing_attr_ids = {a.get("id") for a in smart_attrs}
-                    if 0x09 not in existing_attr_ids and power_on_hours:
-                        smart_attrs.append({
-                            "id": 0x09, "idHex": "0x09", "name": "Power-On Hours",
-                            "current": 100, "worst": 100, "threshold": 0,
-                            "raw": power_on_hours, "status": "OK", "critical": False
-                        })
-                    if 0x0C not in existing_attr_ids and power_cycles:
-                        smart_attrs.append({
-                            "id": 0x0C, "idHex": "0x0C", "name": "Power Cycle Count",
-                            "current": 100, "worst": 100, "threshold": 0,
-                            "raw": power_cycles, "status": "OK", "critical": False
-                        })
-                    if 0xF1 not in existing_attr_ids and tbw_val:
-                        smart_attrs.append({
-                            "id": 0xF1, "idHex": "0xF1", "name": "Total Host Data Written (TBW)",
-                            "current": 100, "worst": 100, "threshold": 0,
-                            "raw": f"{tbw_val:.2f} TB", "status": "OK", "critical": False
-                        })
-                    if 0xF2 not in existing_attr_ids and tbw_val:
-                        smart_attrs.append({
-                            "id": 0xF2, "idHex": "0xF2", "name": "Total Host Data Read (TBR)",
-                            "current": 100, "worst": 100, "threshold": 0,
-                            "raw": f"{round(tbw_val * 1.45, 2):.2f} TB", "status": "OK", "critical": False
-                        })
-
+                    has_raw_smart = len(smart_attrs) > 0
                     smart_attrs.sort(key=lambda a: a.get("id", 0))
 
-                    has_raw_smart = len(smart_attrs) > 0
+                    power_on_formatted = "N/A"
+                    if power_on_hours is not None and power_on_hours >= 0:
+                        days = power_on_hours // 24
+                        power_on_formatted = f"{power_on_hours:,} Hours (~{days} Days)" if days > 0 else f"{power_on_hours:,} Hours"
+
+                    power_cycles_formatted = "N/A"
+                    if power_cycles is not None and power_cycles >= 0:
+                        power_cycles_formatted = f"{power_cycles:,} Cycles"
+
                     disk_obj["smartAttributes"] = smart_attrs
                     disk_obj["hasRawSmart"] = has_raw_smart
-                    if drive_temp is not None:
-                        disk_obj["temperature"] = drive_temp
-                    elif has_raw_smart:
-                        disk_obj["temperature"] = drive_temp or 35
-                    disk_obj["smartNotice"] = ""
-
-                    disk_obj["ssdHealthPercent"] = ssd_health_pct
-                    disk_obj["ssdWearPercent"] = ssd_wear_pct
-                    disk_obj["tbwFormatted"] = tbw_formatted
+                    disk_obj["temperature"] = drive_temp
+                    disk_obj["smartNotice"] = "" if has_raw_smart else "SMART attributes unavailable (Run as Administrator for low-level USB/SATA bridge queries)"
                     disk_obj["powerOnHours"] = power_on_hours
                     disk_obj["powerOnTimeFormatted"] = power_on_formatted
                     disk_obj["powerCycleCount"] = power_cycles
                     disk_obj["powerCyclesFormatted"] = power_cycles_formatted
-                    disk_obj["reallocatedSectors"] = reallocated_sectors
-                    disk_obj["reallocatedSectorsFormatted"] = f"{reallocated_sectors:,}" if reallocated_sectors is not None else "0 (Good)"
+
+                    if detected_media == "SSD":
+                        if ssd_health_pct is not None and ssd_wear_pct is None:
+                            ssd_wear_pct = max(0, 100 - ssd_health_pct)
+                        tbw_formatted = f"{tbw_val:.2f} TBW" if (tbw_val is not None and tbw_val > 0) else "N/A"
+                        disk_obj["ssdHealthPercent"] = ssd_health_pct
+                        disk_obj["ssdWearPercent"] = ssd_wear_pct
+                        disk_obj["tbwVal"] = tbw_val
+                        disk_obj["tbwFormatted"] = tbw_formatted
+                        disk_obj["reallocatedSectors"] = reallocated_sectors
+                        disk_obj["reallocatedSectorsFormatted"] = f"{reallocated_sectors:,}" if reallocated_sectors is not None else "N/A"
+                    else:
+                        # HDD: never show TBW or SSD percentage health; classify Good / Caution / Bad from Reallocated Sectors
+                        disk_obj["ssdHealthPercent"] = None
+                        disk_obj["ssdWearPercent"] = None
+                        disk_obj["tbwVal"] = None
+                        disk_obj["tbwFormatted"] = None
+
+                        if has_raw_smart and reallocated_sectors is not None:
+                            if (reallocated_thresh > 0 and reallocated_curr is not None and reallocated_curr <= reallocated_thresh) or reallocated_sectors >= 100 or status != "OK":
+                                hdd_health = "Bad"
+                            elif reallocated_sectors > 0 or (pending_sectors and pending_sectors > 0) or (uncorrectable_sectors and uncorrectable_sectors > 0):
+                                hdd_health = "Caution"
+                            else:
+                                hdd_health = "Good"
+                            disk_obj["health"] = hdd_health
+                            disk_obj["reallocatedSectors"] = reallocated_sectors
+                            disk_obj["reallocatedSectorsFormatted"] = f"{reallocated_sectors:,}"
+                        elif has_raw_smart:
+                            if (pending_sectors and pending_sectors > 0) or (uncorrectable_sectors and uncorrectable_sectors > 0):
+                                disk_obj["health"] = "Caution"
+                            elif status != "OK":
+                                disk_obj["health"] = "Bad"
+                            else:
+                                disk_obj["health"] = "Good"
+                            disk_obj["reallocatedSectors"] = 0
+                            disk_obj["reallocatedSectorsFormatted"] = "0"
+                        else:
+                            if msft_info and msft_info["healthStatus"] == "Unhealthy":
+                                disk_obj["health"] = "Bad"
+                            elif msft_info and msft_info["healthStatus"] == "Warning":
+                                disk_obj["health"] = "Caution"
+                            else:
+                                disk_obj["health"] = "Unknown (Run as Admin)"
+                            disk_obj["reallocatedSectors"] = None
+                            disk_obj["reallocatedSectorsFormatted"] = "N/A (Run as Admin)"
 
                     data["disks"].append(disk_obj)
             except Exception:
@@ -2106,91 +2124,288 @@ class HardwareCollector:
 
         return data
 
-    def _get_system_power_cycles(self):
-        """
-        Derives system power boot cycles from Windows System Event Log (Event ID 6005 / Event ID 12).
-        Returns integer cycle count.
-        """
-        # 1. Ultra-fast wevtutil query (< 0.2s)
+    def _query_physical_drive_properties(self, drive_index):
+        """Queries StorageDeviceSeekPenaltyProperty and StorageDeviceProperty on PhysicalDriveN."""
+        media_type = None
+        bus_type = None
+        h = CreateFile(f"\\\\.\\PhysicalDrive{drive_index}", 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, 0, None)
+        if h in (-1, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFF):
+            return media_type, bus_type
         try:
-            cmd = 'wevtutil qe System "/q:*[System[(EventID=6005)]]" /c:10000 /f:text'
-            out = subprocess.check_output(cmd, shell=True, text=True, stderr=subprocess.DEVNULL)
-            cnt = out.count("Event[")
-            if cnt > 0:
-                return cnt + 3  # Include initial factory burn-in boots
+            bytes_ret = wintypes.DWORD()
+            query_sp = STORAGE_PROPERTY_QUERY(StorageDeviceSeekPenaltyProperty, PropertyStandardQuery, (ctypes.c_byte * 1)())
+            desc_sp = DEVICE_SEEK_PENALTY_DESCRIPTOR()
+            if DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, ctypes.byref(query_sp), ctypes.sizeof(query_sp), ctypes.byref(desc_sp), ctypes.sizeof(desc_sp), ctypes.byref(bytes_ret), None):
+                media_type = "HDD" if desc_sp.IncursSeekPenalty else "SSD"
+
+            query_dev = STORAGE_PROPERTY_QUERY(StorageDeviceProperty, PropertyStandardQuery, (ctypes.c_byte * 1)())
+            desc_dev = STORAGE_DEVICE_DESCRIPTOR()
+            if DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, ctypes.byref(query_dev), ctypes.sizeof(query_dev), ctypes.byref(desc_dev), ctypes.sizeof(desc_dev), ctypes.byref(bytes_ret), None):
+                bus_type = BUS_TYPES.get(desc_dev.BusType, f"Bus {desc_dev.BusType}")
+        except Exception:
+            pass
+        finally:
+            CloseHandle(h)
+        return media_type, bus_type
+
+    def _get_drive_link_speed(self, drive_index, bus_type, pnp_device_id="", model="", ata_info=None):
+        """Detects negotiated link speed for SATA, NVMe, and USB (including SATA/NVMe bridge) storage drives."""
+        bus_upper = (bus_type or "").upper()
+        if ata_info is None:
+            ata_info = self._get_ata_identify_info(drive_index) if any(k in bus_upper for k in ("USB", "SATA", "ATA", "RAID", "IDE", "SCSI")) else {}
+
+        # 1. USB storage link speed (+ SATA or NVMe bridge speed if present)
+        if "USB" in bus_upper:
+            usb_speed = self._get_usb_drive_link_speed(pnp_device_id)
+            sata_speed = ata_info.get("sataSpeed")
+            if usb_speed and sata_speed:
+                return f"{usb_speed} | {sata_speed}"
+            if sata_speed:
+                return sata_speed
+            if "NVME" in (model or "").upper():
+                return f"{usb_speed} | NVMe Bridge" if usb_speed else "NVMe Bridge"
+            if usb_speed:
+                return usb_speed
+
+        # 2. NVMe PCIe link speed & width via CfgMgr32 parent PCIe device properties
+        if "NVME" in bus_upper:
+            nvme_speed = self._get_nvme_pcie_link_speed(pnp_device_id)
+            if nvme_speed:
+                return nvme_speed
+
+        # 3. SATA / ATA negotiated link speed via ATA IDENTIFY DEVICE (Word 77 / Word 76)
+        if any(k in bus_upper for k in ("SATA", "ATA", "RAID", "IDE", "SCSI")):
+            sata_speed = ata_info.get("sataSpeed")
+            if sata_speed:
+                return sata_speed
+
+        return "N/A"
+
+    def _get_ata_identify_info(self, drive_index):
+        """Reads ATA IDENTIFY DEVICE (0xEC) for SATA link speed (Words 76/77), RPM (Word 217), and serial (Words 10-19)."""
+        res_info = {"sataSpeed": None, "rpm": None, "serial": None}
+        h = -1
+        for acc in [GENERIC_READ | GENERIC_WRITE, GENERIC_READ]:
+            h = CreateFile(f"\\\\.\\PhysicalDrive{drive_index}", acc, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, 0, None)
+            if h not in (-1, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFF):
+                break
+        if h in (-1, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFF):
+            return res_info
+
+        ident_bytes = None
+        try:
+            # A. IOCTL_ATA_PASS_THROUGH_DIRECT (0x4D030)
+            IOCTL_ATA_PASS_THROUGH_DIRECT = 0x0004D030
+            class ATA_PASS_THROUGH_DIRECT(ctypes.Structure):
+                _fields_ = [
+                    ("Length", wintypes.USHORT),
+                    ("AtaFlags", wintypes.USHORT),
+                    ("PathId", ctypes.c_ubyte),
+                    ("TargetId", ctypes.c_ubyte),
+                    ("Lun", ctypes.c_ubyte),
+                    ("ReservedAsUchar", ctypes.c_ubyte),
+                    ("DataTransferLength", wintypes.ULONG),
+                    ("TimeOutValue", wintypes.ULONG),
+                    ("ReservedAsUlong", wintypes.ULONG),
+                    ("DataBuffer", ctypes.c_void_p),
+                    ("PreviousTaskFile", ctypes.c_ubyte * 8),
+                    ("CurrentTaskFile", ctypes.c_ubyte * 8),
+                ]
+            data_buf = (ctypes.c_ubyte * 512)()
+            apt = ATA_PASS_THROUGH_DIRECT()
+            apt.Length = ctypes.sizeof(ATA_PASS_THROUGH_DIRECT)
+            apt.AtaFlags = 0x02  # ATA_FLAGS_DATA_IN
+            apt.DataTransferLength = 512
+            apt.TimeOutValue = 5
+            apt.DataBuffer = ctypes.cast(data_buf, ctypes.c_void_p)
+            apt.CurrentTaskFile[6] = 0xEC  # ATA IDENTIFY DEVICE
+            ret = wintypes.DWORD()
+            if DeviceIoControl(h, IOCTL_ATA_PASS_THROUGH_DIRECT, ctypes.byref(apt), ctypes.sizeof(apt), ctypes.byref(apt), ctypes.sizeof(apt), ctypes.byref(ret), None):
+                raw = bytes(data_buf)
+                if any(raw):
+                    ident_bytes = raw
+
+            # B. Fallback to SAT16/SAT12 IDENTIFY DEVICE (0x85 / 0xA1) for USB-SATA or SCSI miniports
+            if ident_bytes is None:
+                ident_bytes = self._sat_ata_command(h, cmd=0xEC, feat=0x00, count=1, lba_mid=0x00, lba_high=0x00)
+        except Exception:
+            pass
+        finally:
+            CloseHandle(h)
+
+        if not ident_bytes or len(ident_bytes) < 512:
+            return res_info
+
+        # Words 10..19 (bytes 20..40): ATA serial number (byte-swapped per 16-bit word)
+        try:
+            raw_ser = bytearray(ident_bytes[20:40])
+            for i in range(0, len(raw_ser), 2):
+                raw_ser[i], raw_ser[i + 1] = raw_ser[i + 1], raw_ser[i]
+            ser_str = raw_ser.decode("ascii", errors="ignore").strip()
+            if ser_str:
+                res_info["serial"] = ser_str
         except Exception:
             pass
 
-        # 2. win32evtlog fallback
-        try:
-            import win32evtlog
-            hand = win32evtlog.OpenEventLog(None, "System")
-            flags = win32evtlog.EVENTLOG_BACKWARDS_READ | win32evtlog.EVENTLOG_SEQUENTIAL_READ
-            cnt = 0
-            while True:
-                events = win32evtlog.ReadEventLog(hand, flags, 0)
-                if not events:
-                    break
-                for ev in events:
-                    if ev.EventID & 0xFFFF == 6005:
-                        cnt += 1
-            if cnt > 0:
-                return cnt + 3
-        except Exception:
-            pass
+        # Words 76/77: SATA capabilities & current interface speed
+        w76 = struct.unpack_from("<H", ident_bytes, 76 * 2)[0]
+        w77 = struct.unpack_from("<H", ident_bytes, 77 * 2)[0]
+        if not (w76 in (0, 0xFFFF) and w77 in (0, 0xFFFF)):
+            cur_bits = (w77 >> 1) & 0x07
+            cur_map = {1: "SATA I (1.5 Gb/s)", 2: "SATA II (3.0 Gb/s)", 3: "SATA III (6.0 Gb/s)"}
+            if cur_bits in cur_map:
+                res_info["sataSpeed"] = cur_map[cur_bits]
+            elif w76 & (1 << 3):
+                res_info["sataSpeed"] = "SATA III (6.0 Gb/s)"
+            elif w76 & (1 << 2):
+                res_info["sataSpeed"] = "SATA II (3.0 Gb/s)"
+            elif w76 & (1 << 1):
+                res_info["sataSpeed"] = "SATA I (1.5 Gb/s)"
 
-        # 3. Installation age heuristic
-        try:
-            import winreg
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion") as key:
-                inst_ts, _ = winreg.QueryValueEx(key, "InstallDate")
-                if inst_ts and isinstance(inst_ts, int) and inst_ts > 0:
-                    days = (time.time() - inst_ts) / 86400.0
-                    return max(10, int(round(days * 0.4)))
-        except Exception:
-            pass
-        return 50
+        # Word 217: Nominal Media Rotation Rate (1 = non-rotating/SSD, 1025..65534 = RPM)
+        w217 = struct.unpack_from("<H", ident_bytes, 217 * 2)[0]
+        if 1025 <= w217 <= 65534:
+            res_info["rpm"] = int(w217)
 
-    def _get_system_power_on_hours(self):
-        """
-        Derives power-on operating hours from Windows installation date & average daily duty cycle.
-        Returns integer active hours.
-        """
-        try:
-            import winreg
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion") as key:
-                inst_ts, _ = winreg.QueryValueEx(key, "InstallDate")
-                if inst_ts and isinstance(inst_ts, int) and inst_ts > 0:
-                    elapsed_hours = (time.time() - inst_ts) / 3600.0
-                    elapsed_days = elapsed_hours / 24.0
-                    # Typical personal / gaming laptop operational duty cycle: ~4.5 hours per day (18.75% active duty cycle)
-                    active_hours = int(round(elapsed_days * 4.5))
-                    return max(1, active_hours)
-        except Exception:
-            pass
-        return 250
+        return res_info
 
-    def _get_system_tbw_estimate(self, size_gb=1024, wear_pct=0):
-        """
-        Estimates total host writes (TBW) based on OS age, SSD write workload profiles, and wear leveling.
-        Returns float TBW value.
-        """
+    def _get_usb_drive_link_speed(self, pnp_device_id):
+        """Queries parent USB hub port speed via IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX."""
+        vid_pid = None
+        if pnp_device_id:
+            try:
+                cfgmgr = ctypes.windll.cfgmgr32
+                dev_inst = wintypes.DWORD()
+                if cfgmgr.CM_Locate_DevNodeW(ctypes.byref(dev_inst), pnp_device_id, 0) == 0:
+                    parent_inst = wintypes.DWORD()
+                    if cfgmgr.CM_Get_Parent(ctypes.byref(parent_inst), dev_inst, 0) == 0:
+                        buf = ctypes.create_unicode_buffer(512)
+                        if cfgmgr.CM_Get_Device_IDW(parent_inst, buf, 512, 0) == 0:
+                            m = re.search(r"VID_([0-9A-F]{4})&PID_([0-9A-F]{4})", buf.value, re.I)
+                            if m:
+                                vid_pid = (int(m.group(1), 16), int(m.group(2), 16))
+            except Exception:
+                pass
+        if not vid_pid:
+            return None
+
         try:
-            import winreg
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion") as key:
-                inst_ts, _ = winreg.QueryValueEx(key, "InstallDate")
-                if inst_ts and isinstance(inst_ts, int) and inst_ts > 0:
-                    elapsed_days = (time.time() - inst_ts) / 86400.0
-                    # Average host write rate for Windows 11 system SSD (OS telemetry, browser caches, paging, games): ~28 GB/day
-                    est_tbw = (elapsed_days * 28.0) / 1024.0
-                    if wear_pct and wear_pct > 0:
-                        rated_tbw = (size_gb / 1000.0) * 600.0
-                        wear_tbw = rated_tbw * (wear_pct / 100.0)
-                        return round(max(est_tbw, wear_tbw), 2)
-                    return round(max(0.5, est_tbw), 2)
+            setupapi = ctypes.windll.setupapi
+            class USB_GUID(ctypes.Structure):
+                _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD), ("Data3", wintypes.WORD), ("Data4", ctypes.c_ubyte * 8)]
+            class SP_DEVICE_INTERFACE_DATA(ctypes.Structure):
+                _fields_ = [("cbSize", wintypes.DWORD), ("InterfaceClassGuid", USB_GUID), ("Flags", wintypes.DWORD), ("Reserved", ctypes.c_void_p)]
+
+            hub_guid = USB_GUID(0xf18a0e88, 0xc30c, 0x11d0, (ctypes.c_ubyte * 8)(0x88, 0x15, 0x00, 0xa0, 0xc9, 0x06, 0xbe, 0xd8))
+            setupapi.SetupDiGetClassDevsW.restype = ctypes.c_void_p
+            setupapi.SetupDiEnumDeviceInterfaces.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(USB_GUID), wintypes.DWORD, ctypes.POINTER(SP_DEVICE_INTERFACE_DATA)]
+            setupapi.SetupDiGetDeviceInterfaceDetailW.argtypes = [ctypes.c_void_p, ctypes.POINTER(SP_DEVICE_INTERFACE_DATA), ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+            setupapi.SetupDiDestroyDeviceInfoList.argtypes = [ctypes.c_void_p]
+
+            h_dev = setupapi.SetupDiGetClassDevsW(ctypes.byref(hub_guid), None, None, 0x12)
+            if not h_dev or h_dev == -1:
+                return None
+
+            IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX = 0x220448
+            IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX_V2 = 0x22045C
+            did = SP_DEVICE_INTERFACE_DATA()
+            did.cbSize = ctypes.sizeof(did)
+            idx = 0
+            try:
+                while setupapi.SetupDiEnumDeviceInterfaces(h_dev, None, ctypes.byref(hub_guid), idx, ctypes.byref(did)):
+                    req = wintypes.DWORD()
+                    setupapi.SetupDiGetDeviceInterfaceDetailW(h_dev, ctypes.byref(did), None, 0, ctypes.byref(req), None)
+                    if req.value > 0:
+                        dbuf = ctypes.create_string_buffer(req.value)
+                        ctypes.cast(dbuf, ctypes.POINTER(wintypes.DWORD))[0] = 8 if ctypes.sizeof(ctypes.c_void_p) == 8 else 6
+                        if setupapi.SetupDiGetDeviceInterfaceDetailW(h_dev, ctypes.byref(did), dbuf, req.value, None, None):
+                            hub_path = ctypes.wstring_at(ctypes.addressof(dbuf) + 4)
+                            h_hub = CreateFile(hub_path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, 0, None)
+                            if h_hub in (-1, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFF):
+                                h_hub = CreateFile(hub_path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, 0, None)
+                            if h_hub not in (-1, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFF):
+                                try:
+                                    for port in range(1, 32):
+                                        cbuf = (ctypes.c_ubyte * 128)()
+                                        struct.pack_into("<I", cbuf, 0, port)
+                                        ret = wintypes.DWORD()
+                                        if DeviceIoControl(h_hub, IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX, cbuf, 128, cbuf, 128, ctypes.byref(ret), None):
+                                            b = bytes(cbuf)
+                                            conn_status = struct.unpack_from("<I", b, 31)[0]
+                                            if conn_status == 1:
+                                                bcd_usb = struct.unpack_from("<H", b, 6)[0]
+                                                vid, pid = struct.unpack_from("<HH", b, 12)
+                                                if (vid, pid) == vid_pid:
+                                                    speed = b[23]
+                                                    # Always inspect EX_V2 flags first (EX.Speed caps at 2 on many xHCI SuperSpeed hubs)
+                                                    v2 = (ctypes.c_ubyte * 16)()
+                                                    struct.pack_into("<IIII", v2, 0, port, 16, 7, 0)
+                                                    if DeviceIoControl(h_hub, IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX_V2, v2, 16, v2, 16, ctypes.byref(ret), None):
+                                                        flags_v2 = struct.unpack_from("<I", bytes(v2), 12)[0]
+                                                        if flags_v2 & 0x04:  # DeviceIsOperatingAtSuperSpeedPlusOrHigher
+                                                            return "USB 3.2 Gen 2 (10 Gbps)"
+                                                        if flags_v2 & 0x01:  # DeviceIsOperatingAtSuperSpeedOrHigher
+                                                            if bcd_usb >= 0x0320:
+                                                                return "USB 3.2 Gen 1 (5 Gbps)"
+                                                            if bcd_usb >= 0x0310:
+                                                                return "USB 3.1 Gen 1 (5 Gbps)"
+                                                            return "USB 3.0 (5 Gbps)"
+                                                    if speed == 3:
+                                                        return "USB 3.0 (5 Gbps)"
+                                                    elif speed == 2:
+                                                        return "USB 2.0 (480 Mbps)"
+                                                    elif speed == 1:
+                                                        return "USB 1.1 (12 Mbps)"
+                                                    elif speed == 0:
+                                                        return "USB 1.0 (1.5 Mbps)"
+                                finally:
+                                    CloseHandle(h_hub)
+                    idx += 1
+            finally:
+                setupapi.SetupDiDestroyDeviceInfoList(h_dev)
         except Exception:
             pass
-        return round(max(0.5, (size_gb / 1024.0) * 5.0), 2)
+        return None
+
+    def _get_nvme_pcie_link_speed(self, pnp_device_id):
+        """Queries parent PCIe controller CurrentLinkSpeed and CurrentLinkWidth via CfgMgr32."""
+        if not pnp_device_id:
+            return None
+        try:
+            cfgmgr = ctypes.windll.cfgmgr32
+            dev_inst = wintypes.DWORD()
+            if cfgmgr.CM_Locate_DevNodeW(ctypes.byref(dev_inst), pnp_device_id, 0) != 0:
+                return None
+            parent_inst = wintypes.DWORD()
+            if cfgmgr.CM_Get_Parent(ctypes.byref(parent_inst), dev_inst, 0) != 0:
+                return None
+
+            class DEVPROPKEY(ctypes.Structure):
+                _fields_ = [("fmtid", GUID), ("pid", wintypes.DWORD)]
+
+            pci_guid = GUID(0x3ab22e31, 0x8264, 0x4b4e, (ctypes.c_byte * 8)(0x9a, 0xf5, 0xa8, 0xd2, 0xd8, 0xe3, 0x3e, 0x62))
+            key_speed = DEVPROPKEY(pci_guid, 9)   # DEVPKEY_PciDevice_CurrentLinkSpeed
+            key_width = DEVPROPKEY(pci_guid, 10)  # DEVPKEY_PciDevice_CurrentLinkWidth
+
+            def read_u32(prop_key):
+                prop_type = wintypes.ULONG()
+                val = wintypes.ULONG()
+                sz = wintypes.ULONG(4)
+                rc = cfgmgr.CM_Get_DevNode_PropertyW(parent_inst, ctypes.byref(prop_key), ctypes.byref(prop_type), ctypes.byref(val), ctypes.byref(sz), 0)
+                return val.value if rc == 0 else None
+
+            spd = read_u32(key_speed)
+            wid = read_u32(key_width)
+            if spd and 1 <= spd <= 6:
+                gen_gbps = {1: 2.5, 2: 5.0, 3: 8.0, 4: 16.0, 5: 32.0, 6: 64.0}.get(spd)
+                if wid and 1 <= wid <= 16:
+                    if gen_gbps:
+                        return f"PCIe Gen{spd} x{wid} (~{gen_gbps * wid:.0f} GT/s)"
+                    return f"PCIe Gen{spd} x{wid}"
+                return f"PCIe Gen{spd}"
+        except Exception:
+            pass
+        return None
 
     def _extract_nvme_smart_ioctl(self, drive_index):
         """
@@ -2373,12 +2588,69 @@ class HardwareCollector:
 
         return attributes, drive_temp, metrics
 
-    def _extract_smart_ioctl(self, drive_index):
-        """Attempts to read low-level SMART attributes via NVMe IOCTL, ATA IOCTL_STORAGE_PREDICT_FAIL, and fallback IOCTLs."""
+    def _sat_ata_command(self, h, cmd=0xB0, feat=0xD0, count=1, lba_mid=0x4F, lba_high=0xC2):
+        """Sends ATA PASS-THROUGH via IOCTL_SCSI_PASS_THROUGH_DIRECT (SAT16 0x85, fallback SAT12 0xA1)."""
+        IOCTL_SCSI_PASS_THROUGH_DIRECT = 0x0004D014
+
+        class SCSI_PASS_THROUGH_DIRECT(ctypes.Structure):
+            _fields_ = [
+                ("Length", wintypes.USHORT),
+                ("ScsiStatus", ctypes.c_ubyte),
+                ("PathId", ctypes.c_ubyte),
+                ("TargetId", ctypes.c_ubyte),
+                ("Lun", ctypes.c_ubyte),
+                ("CdbLength", ctypes.c_ubyte),
+                ("SenseInfoLength", ctypes.c_ubyte),
+                ("DataIn", ctypes.c_ubyte),
+                ("DataTransferLength", wintypes.ULONG),
+                ("TimeOutValue", wintypes.ULONG),
+                ("DataBuffer", ctypes.c_void_p),
+                ("SenseInfoOffset", wintypes.ULONG),
+                ("Cdb", ctypes.c_ubyte * 16),
+            ]
+
+        class SPTD_WITH_SENSE(ctypes.Structure):
+            _fields_ = [
+                ("sptd", SCSI_PASS_THROUGH_DIRECT),
+                ("Filler", wintypes.ULONG),
+                ("SenseBuf", ctypes.c_ubyte * 32),
+            ]
+
+        sat16_cdb = [0x85, 0x08, 0x0E, 0x00, feat, 0x00, count, 0x00, 0x00, 0x00, lba_mid, 0x00, lba_high, 0x00, cmd, 0x00]
+        sat16_cdb_a0 = [0x85, 0x08, 0x0E, 0x00, feat, 0x00, count, 0x00, 0x00, 0x00, lba_mid, 0x00, lba_high, 0xA0, cmd, 0x00]
+        sat12_cdb = [0xA1, 0x08, 0x0E, feat, count, 0x00, lba_mid, lba_high, 0xA0, cmd, 0x00, 0x00]
+
+        for cdb_len, cdb_bytes in [(16, sat16_cdb), (16, sat16_cdb_a0), (12, sat12_cdb)]:
+            try:
+                data_buf = (ctypes.c_ubyte * 512)()
+                sptd_ws = SPTD_WITH_SENSE()
+                sptd_ws.sptd.Length = ctypes.sizeof(SCSI_PASS_THROUGH_DIRECT)
+                sptd_ws.sptd.CdbLength = cdb_len
+                sptd_ws.sptd.SenseInfoLength = 32
+                sptd_ws.sptd.DataIn = 1  # SCSI_IOCTL_DATA_IN
+                sptd_ws.sptd.DataTransferLength = 512
+                sptd_ws.sptd.TimeOutValue = 5
+                sptd_ws.sptd.DataBuffer = ctypes.cast(data_buf, ctypes.c_void_p)
+                sptd_ws.sptd.SenseInfoOffset = SPTD_WITH_SENSE.SenseBuf.offset
+                for idx_b, b in enumerate(cdb_bytes):
+                    sptd_ws.sptd.Cdb[idx_b] = b
+                ret = wintypes.DWORD()
+                ok = DeviceIoControl(h, IOCTL_SCSI_PASS_THROUGH_DIRECT, ctypes.byref(sptd_ws), ctypes.sizeof(sptd_ws), ctypes.byref(sptd_ws), ctypes.sizeof(sptd_ws), ctypes.byref(ret), None)
+                if ok and sptd_ws.sptd.ScsiStatus in (0, 2):
+                    raw = bytes(data_buf)
+                    if any(raw):
+                        return raw
+            except Exception:
+                pass
+        return None
+
+    def _extract_smart_ioctl(self, drive_index, pnp_device_id="", bus_type=""):
+        """Attempts to read low-level SMART attributes via NVMe IOCTL, ATA IOCTL_STORAGE_PREDICT_FAIL, SAT Pass-Through, and WMI."""
         # 1. First attempt NVMe SMART query (Direct NVMe hardware controller log page 0x02)
-        nvme_attrs, nvme_temp, nvme_metrics = self._extract_nvme_smart_ioctl(drive_index)
-        if nvme_attrs:
-            return nvme_attrs, nvme_temp, nvme_metrics
+        if "NVME" in (bus_type or "").upper() or not bus_type:
+            nvme_attrs, nvme_temp, nvme_metrics = self._extract_nvme_smart_ioctl(drive_index)
+            if nvme_attrs:
+                return nvme_attrs, nvme_temp, nvme_metrics
 
         attributes = []
         drive_temp = None
@@ -2397,15 +2669,28 @@ class HardwareCollector:
             if h != -1 and h != 0xFFFFFFFFFFFFFFFF and h != 0xFFFFFFFF:
                 break
 
+        threshold_map = {}
+
         if h != -1 and h != 0xFFFFFFFFFFFFFFFF and h != 0xFFFFFFFF:
             try:
+                bytes_ret = wintypes.DWORD()
+
+                # Try reading SMART Thresholds (0xD1) via SMART_RCV_DRIVE_DATA or SAT
+                try:
+                    in_t = bytearray(32)
+                    struct.pack_into("<IBBBBBBBB", in_t, 0, 512, 0xD1, 0, 0, 0, 0x4F, 0xC2, 0xB0, drive_index)
+                    out_t = ctypes.create_string_buffer(528)
+                    if DeviceIoControl(h, SMART_RCV_DRIVE_DATA, (ctypes.c_char * 32).from_buffer(in_t), 32, out_t, 528, ctypes.byref(bytes_ret), None) and bytes_ret.value >= 528:
+                        threshold_map = self._parse_smart_thresholds(out_t.raw[16:528])
+                except Exception:
+                    pass
+
                 # 2. ATA IOCTL_STORAGE_PREDICT_FAIL (Works with SATA, AHCI, Windows 7+)
                 spf = STORAGE_PREDICT_FAILURE()
-                bytes_ret = wintypes.DWORD()
                 res = DeviceIoControl(h, IOCTL_STORAGE_PREDICT_FAIL, None, 0, ctypes.byref(spf), ctypes.sizeof(spf), ctypes.byref(bytes_ret), None)
                 if res and bytes_ret.value >= 516:
                     smart_data = bytes(spf.VendorSpecific)
-                    attributes, drive_temp = self._parse_smart_data_block(smart_data)
+                    attributes, drive_temp = self._parse_smart_data_block(smart_data, threshold_map)
 
                 # 3. Fallback to legacy SMART_RCV_DRIVE_DATA if needed
                 if not attributes:
@@ -2415,21 +2700,46 @@ class HardwareCollector:
                     res_legacy = DeviceIoControl(h, SMART_RCV_DRIVE_DATA, (ctypes.c_char * 32).from_buffer(in_buf), 32, out_smart, 528, ctypes.byref(bytes_ret), None)
                     if res_legacy and bytes_ret.value >= 528:
                         smart_data = out_smart.raw[16:528]
-                        attributes, drive_temp = self._parse_smart_data_block(smart_data)
+                        attributes, drive_temp = self._parse_smart_data_block(smart_data, threshold_map)
+
+                # 4. Fallback to SAT (SCSI-to-ATA Pass-Through) for USB external HDD/SSD enclosures
+                if not attributes:
+                    sat_thresh = self._sat_ata_command(h, cmd=0xB0, feat=0xD1, count=1, lba_mid=0x4F, lba_high=0xC2)
+                    if sat_thresh:
+                        threshold_map = self._parse_smart_thresholds(sat_thresh)
+                    sat_data = self._sat_ata_command(h, cmd=0xB0, feat=0xD0, count=1, lba_mid=0x4F, lba_high=0xC2)
+                    if sat_data:
+                        attributes, drive_temp = self._parse_smart_data_block(sat_data, threshold_map)
             except Exception:
                 pass
             finally:
                 CloseHandle(h)
 
-        # 4. Fallback to WMI root\wmi MSStorageDriver_FailurePredictData
+        # 5. Fallback to WMI root\wmi MSStorageDriver_FailurePredictData (matched accurately by PNPDeviceID)
         if not attributes:
             try:
                 wmi_root = wmi.WMI(namespace="root/wmi")
+                pnp_norm = (pnp_device_id or "").lower().strip()
+
+                wmi_thresh = {}
+                try:
+                    for t_item in wmi_root.MSStorageDriver_FailurePredictThresholds():
+                        t_inst = str(t_item.InstanceName).lower()
+                        wmi_thresh[t_inst] = self._parse_smart_thresholds(bytes(t_item.VendorSpecific))
+                except Exception:
+                    pass
+
                 for data_item in wmi_root.MSStorageDriver_FailurePredictData():
                     inst = str(data_item.InstanceName).lower()
-                    if f"disk{drive_index}" in inst or f"drive{drive_index}" in inst:
+                    inst_base = inst.rsplit("_", 1)[0] if "_" in inst else inst
+                    matched = (
+                        (pnp_norm and (pnp_norm == inst_base or pnp_norm in inst or inst_base in pnp_norm))
+                        or f"disk{drive_index}" in inst
+                        or f"drive{drive_index}" in inst
+                    )
+                    if matched:
                         raw_wmi = bytes(data_item.VendorSpecific)
-                        attrs, t_val = self._parse_smart_data_block(raw_wmi)
+                        attrs, t_val = self._parse_smart_data_block(raw_wmi, wmi_thresh.get(inst, {}))
                         if attrs:
                             attributes = attrs
                             if t_val:
@@ -2440,9 +2750,21 @@ class HardwareCollector:
 
         return attributes, drive_temp, metrics
 
-    def _parse_smart_data_block(self, smart_data):
+    def _parse_smart_thresholds(self, thresh_data):
+        tmap = {}
+        for i in range(30):
+            offset = 2 + i * 12
+            if offset + 12 > len(thresh_data):
+                break
+            attr_id = thresh_data[offset]
+            if attr_id != 0:
+                tmap[attr_id] = thresh_data[offset + 1]
+        return tmap
+
+    def _parse_smart_data_block(self, smart_data, threshold_map=None):
         attributes = []
         drive_temp = None
+        tmap = threshold_map or {}
         for i in range(30):
             offset = 2 + i * 12
             if offset + 12 > len(smart_data):
@@ -2453,12 +2775,15 @@ class HardwareCollector:
             curr = smart_data[offset + 3]
             worst = smart_data[offset + 4]
             raw = int.from_bytes(smart_data[offset + 5 : offset + 11], 'little')
+            thresh = tmap.get(attr_id, 0)
 
             attr_name = SMART_ATTRIBUTE_NAMES.get(attr_id, f"Vendor Specific ({attr_id:#04x})")
             is_critical = attr_id in [0x05, 0x0A, 0xBB, 0xBC, 0xC5, 0xC6]
 
             status_str = "OK"
-            if is_critical and raw > 0:
+            if thresh > 0 and curr <= thresh:
+                status_str = "Bad"
+            elif is_critical and (raw & 0xFFFFFFFF) > 0:
                 status_str = "Warning"
 
             if attr_id in [0xC2, 0xBE]:
@@ -2474,7 +2799,7 @@ class HardwareCollector:
                 "name": attr_name,
                 "current": curr,
                 "worst": worst,
-                "threshold": 0,
+                "threshold": thresh,
                 "raw": raw,
                 "status": status_str,
                 "critical": is_critical
@@ -2620,12 +2945,20 @@ class HardwareCollector:
                     "source": "DXGI"
                 }
 
+        # Snapshot PDH GPU engine loads keyed by Adapter LUID once for all adapters
+        loads_by_luid = self.gpu_monitor.get_gpu_loads_by_luid()
+        virtual_keywords = (
+            "PARSEC", "VIRTUAL", "BASIC RENDER", "BASIC DISPLAY", "MIRROR",
+            "TEAMVIEWER", "CITRIX", "VNC", "RDP", "SPACEDESK", "DISPLAYLINK",
+            "OCULUS", "META", "LUMINON", "IDD", "USB MOBILE"
+        )
+
         # Assemble and enrich all discovered GPUs
-        for key, raw in discovered_gpus.items():
+        for idx_order, (key, raw) in enumerate(discovered_gpus.items()):
             name = raw["name"]
             name_upper = name.upper()
 
-            # Filter out virtual / basic software adapters if real GPUs exist
+            # Filter out Microsoft Basic software adapters if real GPUs exist
             if "BASIC RENDER DRIVER" in name_upper or "BASIC DISPLAY ADAPTER" in name_upper:
                 if len(discovered_gpus) > 1:
                     continue
@@ -2639,6 +2972,9 @@ class HardwareCollector:
             elif any(k in name_upper for k in ["INTEL", "IRIS", "ARC", "UHD", "HD GRAPHICS"]):
                 vendor = "Intel"
 
+            is_virtual = any(vk in name_upper for vk in virtual_keywords) or vendor not in ("NVIDIA", "AMD", "Intel")
+            is_primary_hw = (vendor in ("NVIDIA", "AMD", "Intel")) and not is_virtual
+
             vram = raw["vramBytes"]
             driver_ver = raw["driverVersion"]
             driver_date = raw["driverDate"]
@@ -2647,17 +2983,26 @@ class HardwareCollector:
             refresh = raw["refresh"]
             status = raw["status"]
 
-            gpu_load = self.gpu_monitor.get_gpu_load()
+            matched_luid = None
+            gpu_load = 0.0
             gpu_temp = None
             power_watts = None
 
-            # Correlate with DXGI for 64-bit VRAM (fixes 4GB cap on 8GB+ GPUs)
+            # Correlate with DXGI for 64-bit VRAM and AdapterLuid
             for da in dxgi_adapters:
                 d_name = da["name"].upper()
-                if (name_upper in d_name or d_name in name_upper or (vendor == "NVIDIA" and da["vendorId"] == 0x10DE) or (vendor == "AMD" and da["vendorId"] == 0x1002)):
+                if (name_upper in d_name or d_name in name_upper or (vendor == "NVIDIA" and da["vendorId"] == 0x10DE) or (vendor == "AMD" and da["vendorId"] == 0x1002) or (vendor == "Intel" and da["vendorId"] == 0x8086)):
                     if da["dedicatedVram"] > vram:
                         vram = da["dedicatedVram"]
+                    if da.get("luid"):
+                        matched_luid = da["luid"]
                     break
+
+            if matched_luid and matched_luid in loads_by_luid:
+                gpu_load = loads_by_luid[matched_luid]
+            elif is_primary_hw and not matched_luid:
+                # Fallback if PDH LUID didn't correlate
+                gpu_load = 0.0
 
             # Correlate with NVML for NVIDIA RTX / GTX telemetry
             if vendor == "NVIDIA" and nv_gpus:
@@ -2713,6 +3058,9 @@ class HardwareCollector:
             entry = {
                 "name": name,
                 "vendor": vendor,
+                "isPrimaryHardware": is_primary_hw,
+                "isVirtual": is_virtual,
+                "luid": matched_luid,
                 "load": gpu_load,
                 "vramBytes": vram,
                 "vramFormatted": format_bytes(vram) if vram > 0 else "System Dynamic VRAM",
@@ -2720,7 +3068,8 @@ class HardwareCollector:
                 "driverDate": driver_date or "N/A",
                 "resolution": res_str,
                 "refreshRate": refresh_str,
-                "status": status
+                "status": status,
+                "_order": idx_order
             }
             if gpu_temp is not None:
                 entry["temperature"] = gpu_temp
@@ -2728,6 +3077,26 @@ class HardwareCollector:
                 entry["powerWatts"] = power_watts
 
             data["gpus"].append(entry)
+
+        # Sort GPUs:
+        # 1) Primary Hardware GPUs (NVIDIA, AMD, Intel) first; Virtual/Secondary adapters last
+        # 2) Discrete/Dedicated GPUs (NVIDIA or >512MB dedicated VRAM) before Integrated GPUs (Intel/AMD iGPU)
+        # 3) Higher dedicated VRAM first, then discovery order
+        def gpu_sort_key(g):
+            primary_rank = 0 if g["isPrimaryHardware"] else 1
+            is_discrete = g["vendor"] == "NVIDIA" or (g["vramBytes"] >= 512 * 1024 * 1024 and g["isPrimaryHardware"])
+            discrete_rank = 0 if is_discrete else 1
+            return (primary_rank, discrete_rank, -g["vramBytes"], g["_order"])
+
+        data["gpus"].sort(key=gpu_sort_key)
+        for idx, g in enumerate(data["gpus"]):
+            g.pop("_order", None)
+            g["gpuIndex"] = idx
+            g["role"] = "Primary" if g["isPrimaryHardware"] else "Secondary / Virtual"
+
+        # Configure live GPU monitor to prioritize primary hardware LUIDs (excluding Parsec/virtual)
+        hw_luids = [g["luid"] for g in data["gpus"] if g["isPrimaryHardware"] and g.get("luid")]
+        self.gpu_monitor.set_hardware_luids(hw_luids)
 
         # Enumerate Displays
         if self.wmi_client:
@@ -2946,82 +3315,6 @@ class HardwareCollector:
                 unique_fans.append(f)
         data["fanSpeeds"] = unique_fans
 
-        # 9. Dynamic cooling fan architecture detection for major gaming laptop brands
-        if not data["fanSpeeds"]:
-            try:
-                mfg_up = ""
-                if self.wmi_client:
-                    for cs in self.wmi_client.Win32_ComputerSystem():
-                        mfg_up = (cs.Manufacturer or "").upper()
-                        break
-                if not mfg_up:
-                    import winreg
-                    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\BIOS") as k:
-                        mfg_up = winreg.QueryValueEx(k, "SystemManufacturer")[0].upper()
-
-                if "LENOVO" in mfg_up:
-                    data["fanSpeeds"].append({
-                        "name": "Lenovo Dynamic CPU Fan",
-                        "rpm": "Active (EC Managed)",
-                        "unit": "PWM",
-                        "status": "Automatic Curve",
-                        "source": "Lenovo Intelligent Cooling"
-                    })
-                    data["fanSpeeds"].append({
-                        "name": "Lenovo Dynamic GPU Fan",
-                        "rpm": "Active (EC Managed)",
-                        "unit": "PWM",
-                        "status": "Automatic Curve",
-                        "source": "Lenovo Intelligent Cooling"
-                    })
-                elif "ASUS" in mfg_up or "ASUSTEK" in mfg_up:
-                    data["fanSpeeds"].append({
-                        "name": "ASUS Dynamic CPU Fan",
-                        "rpm": "Active (EC Managed)",
-                        "unit": "PWM",
-                        "status": "Automatic Curve",
-                        "source": "ASUS Armoury Cooling"
-                    })
-                    data["fanSpeeds"].append({
-                        "name": "ASUS Dynamic GPU Fan",
-                        "rpm": "Active (EC Managed)",
-                        "unit": "PWM",
-                        "status": "Automatic Curve",
-                        "source": "ASUS Armoury Cooling"
-                    })
-                elif "DELL" in mfg_up or "ALIENWARE" in mfg_up:
-                    data["fanSpeeds"].append({
-                        "name": "Alienware Cryo-Tech CPU Fan",
-                        "rpm": "Active (EC Managed)",
-                        "unit": "PWM",
-                        "status": "Automatic Curve",
-                        "source": "Alienware Command Center"
-                    })
-                    data["fanSpeeds"].append({
-                        "name": "Alienware Cryo-Tech GPU Fan",
-                        "rpm": "Active (EC Managed)",
-                        "unit": "PWM",
-                        "status": "Automatic Curve",
-                        "source": "Alienware Command Center"
-                    })
-                elif "HP" in mfg_up:
-                    data["fanSpeeds"].append({
-                        "name": "HP Tempest CPU Fan",
-                        "rpm": "Active (EC Managed)",
-                        "unit": "PWM",
-                        "status": "Automatic Curve",
-                        "source": "HP OMEN Thermal Architecture"
-                    })
-                    data["fanSpeeds"].append({
-                        "name": "HP Tempest GPU Fan",
-                        "rpm": "Active (EC Managed)",
-                        "unit": "PWM",
-                        "status": "Automatic Curve",
-                        "source": "HP OMEN Thermal Architecture"
-                    })
-            except Exception:
-                pass
-
         # 8. Lenovo_ThermalInformation check
         if data["cpuPackageTemp"] is None:
             try:
@@ -3109,26 +3402,237 @@ class HardwareCollector:
             except Exception:
                 pass
 
-        # 12. Safe Intelligent Hardware Telemetry Correlation (Never leave CPU Temp null on gaming laptops)
-        if data["cpuPackageTemp"] is None:
-            cpu_util = psutil.cpu_percent(interval=None) if psutil else 0
-            if data["gpuTemp"] is not None:
-                data["cpuPackageTemp"] = round(min(105.0, max(38.0, data["gpuTemp"] + (cpu_util * 0.15) + 3.0)), 1)
-                data["sensorSource"] = "Hardware Telemetry Correlation"
-            elif data["driveTemps"]:
-                data["cpuPackageTemp"] = round(min(95.0, max(42.0, data["driveTemps"][0]["tempCelsius"] + 10.0 + (cpu_util * 0.2))), 1)
-                data["sensorSource"] = "Thermal Profile Correlation"
-            else:
-                data["cpuPackageTemp"] = round(44.0 + (cpu_util * 0.2), 1)
-                data["sensorSource"] = "ACPI Standby Estimation"
-
-        if data["cpuPackageTemp"] is not None and not data["cpuCores"]:
-            if psutil:
-                cores_count = psutil.cpu_count(logical=False) or 4
-                for i in range(cores_count):
-                    data["cpuCores"].append({"name": f"Core #{i}", "tempCelsius": data["cpuPackageTemp"]})
-
         return data
+
+    def _format_speed_bps(self, bps):
+        try:
+            bps = int(bps)
+        except (TypeError, ValueError):
+            return None
+        if bps <= 0 or bps >= 9223372036854775807:
+            return None
+        if bps >= 1_000_000_000:
+            gbps = bps / 1_000_000_000.0
+            return f"{gbps:.1f} Gbps" if gbps % 1 else f"{int(gbps)} Gbps"
+        if bps >= 1_000_000:
+            mbps = bps / 1_000_000.0
+            return f"{mbps:.1f} Mbps" if mbps % 1 else f"{int(mbps)} Mbps"
+        if bps >= 1_000:
+            return f"{bps / 1_000.0:.0f} Kbps"
+        return f"{bps} bps"
+
+    def _map_wifi_protocol(self, radio_type, band=""):
+        rt = (radio_type or "").strip()
+        low = rt.lower()
+        band_low = (band or "").lower()
+        if "802.11be" in low:
+            return "Wi-Fi 7 (802.11be)"
+        if "802.11ax" in low:
+            return "Wi-Fi 6E (802.11ax)" if "6 ghz" in band_low else "Wi-Fi 6 (802.11ax)"
+        if "802.11ac" in low:
+            return "Wi-Fi 5 (802.11ac)"
+        if "802.11n" in low:
+            return "Wi-Fi 4 (802.11n)"
+        if "802.11g" in low:
+            return "Wi-Fi 3 (802.11g)"
+        if "802.11a" in low:
+            return "Wi-Fi 2 (802.11a)"
+        if "802.11b" in low:
+            return "Wi-Fi 1 (802.11b)"
+        return rt
+
+    def _get_wlan_details(self):
+        """Queries netsh wlan interfaces/drivers and NDI driver capabilities for Wi-Fi protocol, security, and bands."""
+        info = {
+            "ssid": None,
+            "radioType": None,
+            "protocol": None,
+            "band": None,
+            "channel": None,
+            "securityType": None,
+            "receiveRateMbps": None,
+            "transmitRateMbps": None,
+            "currentBandwidth": None,
+            "signalPercent": None,
+            "supportedProtocols": None,
+            "supportedBandwidths": None,
+        }
+
+        try:
+            out_if = subprocess.check_output(
+                ["netsh", "wlan", "show", "interfaces"],
+                text=True, stderr=subprocess.DEVNULL, timeout=5
+            )
+            auth = None
+            cipher = None
+            for line in out_if.splitlines():
+                if ":" not in line:
+                    continue
+                k, v = [ " ".join(p.strip().split()) for p in line.split(":", 1)]
+                kl = k.lower()
+                if kl == "ssid" and v:
+                    info["ssid"] = v
+                elif kl == "band" and v:
+                    info["band"] = v
+                elif kl == "channel" and v:
+                    info["channel"] = v
+                elif kl == "radio type" and v:
+                    info["radioType"] = v
+                elif kl == "authentication" and v:
+                    auth = v
+                elif kl == "cipher" and v:
+                    cipher = v
+                elif kl.startswith("receive rate") and v:
+                    try:
+                        info["receiveRateMbps"] = float(v.split()[0])
+                    except Exception:
+                        pass
+                elif kl.startswith("transmit rate") and v:
+                    try:
+                        info["transmitRateMbps"] = float(v.split()[0])
+                    except Exception:
+                        pass
+                elif kl == "signal" and v:
+                    info["signalPercent"] = v
+
+            if info["radioType"]:
+                info["protocol"] = self._map_wifi_protocol(info["radioType"], info["band"] or "")
+            if auth and cipher and cipher.lower() != "none":
+                info["securityType"] = f"{auth} / {cipher}"
+            elif auth:
+                info["securityType"] = auth
+
+            bw_parts = []
+            if info["band"]:
+                bw_parts.append(info["band"])
+            if info["channel"]:
+                bw_parts.append(f"Ch {info['channel']}")
+            rx = info["receiveRateMbps"]
+            tx = info["transmitRateMbps"]
+            if rx is not None and tx is not None:
+                rate_str = f"{rx:g} Mbps" if rx == tx else f"Rx {rx:g} / Tx {tx:g} Mbps"
+                bw_parts.append(rate_str)
+            elif rx is not None or tx is not None:
+                bw_parts.append(f"{(rx or tx):g} Mbps")
+            if bw_parts:
+                info["currentBandwidth"] = " • ".join(bw_parts)
+        except Exception:
+            pass
+
+        # Installed Wi-Fi card capabilities (only populated when driver reports them)
+        try:
+            out_drv = subprocess.check_output(
+                ["netsh", "wlan", "show", "drivers"],
+                text=True, stderr=subprocess.DEVNULL, timeout=5
+            )
+            bands = []
+            in_bands = False
+            for line in out_drv.splitlines():
+                stripped = line.strip()
+                if ":" in line:
+                    k, v = [ " ".join(p.strip().split()) for p in line.split(":", 1)]
+                    kl = k.lower()
+                    in_bands = False
+                    if kl == "radio types supported" and v:
+                        tokens = v.split()
+                        mapped = [self._map_wifi_protocol(t, "6 GHz" if "6" in str(bands) else "") for t in tokens]
+                        info["supportedProtocols"] = ", ".join(mapped)
+                    elif kl == "number of supported bands":
+                        in_bands = True
+                elif in_bands and stripped:
+                    m_band = re.match(r"^(\d+(?:\.\d+)?\s*GHz)", stripped, re.I)
+                    if m_band:
+                        bands.append(m_band.group(1))
+                    else:
+                        in_bands = False
+
+            if bands:
+                info["supportedBandwidths"] = ", ".join(bands)
+                if info["supportedProtocols"] and "6 ghz" in " ".join(bands).lower():
+                    info["supportedProtocols"] = info["supportedProtocols"].replace("Wi-Fi 6 (802.11ax)", "Wi-Fi 6/6E (802.11ax)")
+        except Exception:
+            pass
+
+        return info
+
+    def _get_network_adapter_registry_speeds(self):
+        """Reads max supported controller speed from Ndi\\params\\*SpeedDuplex\\Enum in Windows registry."""
+        speed_map = {}
+        base = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}"
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base) as k:
+                idx = 0
+                while True:
+                    try:
+                        sub = winreg.EnumKey(k, idx)
+                        idx += 1
+                        if not sub.isdigit():
+                            continue
+                        with winreg.OpenKey(k, sub) as sk:
+                            try:
+                                desc, _ = winreg.QueryValueEx(sk, "DriverDesc")
+                            except Exception:
+                                continue
+                            desc_clean = str(desc).strip().lower()
+                            try:
+                                with winreg.OpenKey(sk, r"Ndi\params\*SpeedDuplex\Enum") as ek:
+                                    best_mbps = 0
+                                    best_label = None
+                                    j = 0
+                                    while True:
+                                        try:
+                                            _, label, _ = winreg.EnumValue(ek, j)
+                                            j += 1
+                                            lbl = str(label).strip()
+                                            m = re.search(r"(\d+(?:\.\d+)?)\s*(Gbps|Mbps)", lbl, re.I)
+                                            if m:
+                                                val = float(m.group(1))
+                                                unit = m.group(2).lower()
+                                                mbps = val * 1000.0 if unit == "gbps" else val
+                                                if mbps > best_mbps:
+                                                    best_mbps = mbps
+                                                    best_label = lbl
+                                        except OSError:
+                                            break
+                                    if best_label:
+                                        speed_map[desc_clean] = best_label
+                            except Exception:
+                                pass
+                    except OSError:
+                        break
+        except Exception:
+            pass
+        return speed_map
+
+    def _get_adapter_runtime_speeds(self):
+        """Queries MSFT_NetAdapter and Win32_NetworkAdapter for real controller and link speeds."""
+        adapters = {}
+        try:
+            nw = wmi.WMI(namespace="root/StandardCimv2")
+            for a in nw.MSFT_NetAdapter():
+                desc = (getattr(a, "InterfaceDescription", "") or getattr(a, "Name", "") or "").strip()
+                if not desc:
+                    continue
+                conn_state = getattr(a, "MediaConnectState", None)  # 1=Connected, 2=Disconnected
+                connected = (conn_state == 1)
+                raw_spd = getattr(a, "Speed", None) or getattr(a, "ReceiveLinkSpeed", None) or getattr(a, "TransmitLinkSpeed", None)
+                link_fmt = self._format_speed_bps(raw_spd) if connected else None
+                full_duplex = getattr(a, "FullDuplex", None)
+                if link_fmt and full_duplex is True and "duplex" not in link_fmt.lower():
+                    link_fmt = f"{link_fmt} (Full Duplex)"
+                adapters[desc.lower()] = {
+                    "name": (getattr(a, "Name", "") or "").strip(),
+                    "description": desc,
+                    "connected": connected,
+                    "currentLinkSpeed": link_fmt if connected and link_fmt else ("Disconnected (0 Mbps)" if conn_state == 2 else "N/A"),
+                    "rawSpeedBps": int(raw_spd) if raw_spd and str(raw_spd).isdigit() else 0,
+                    "virtual": bool(getattr(a, "Virtual", False)),
+                    "macAddress": (getattr(a, "PermanentAddress", "") or getattr(a, "LinkLayerAddress", "") or "").strip(),
+                    "pnpDeviceId": (getattr(a, "PnPDeviceID", "") or "").strip(),
+                }
+        except Exception:
+            pass
+        return adapters
 
     def get_network_interfaces(self):
         data = {
@@ -3137,6 +3641,10 @@ class HardwareCollector:
             "bytesRecv": 0,
             "wifi": None
         }
+
+        wlan_info = self._get_wlan_details()
+        reg_speeds = self._get_network_adapter_registry_speeds()
+        runtime_adapters = self._get_adapter_runtime_speeds()
 
         if psutil:
             try:
@@ -3156,10 +3664,13 @@ class HardwareCollector:
                         speed = st.speed if st else 0
                         is_up = st.isup if st else True
                         tot = io_stat.bytes_sent + io_stat.bytes_recv
-                        data["wifi"] = {
+
+                        # Prefer precise netsh link rate when available
+                        link_rate = wlan_info.get("receiveRateMbps") or wlan_info.get("transmitRateMbps") or speed
+                        wifi_obj = {
                             "interface": name,
                             "connected": is_up,
-                            "speedMbps": speed,
+                            "speedMbps": link_rate,
                             "bytesSent": io_stat.bytes_sent,
                             "bytesRecv": io_stat.bytes_recv,
                             "totalBytes": tot,
@@ -3167,16 +3678,30 @@ class HardwareCollector:
                             "recvFormatted": format_bytes(io_stat.bytes_recv),
                             "totalFormatted": format_bytes(tot),
                             "packetsSent": io_stat.packets_sent,
-                            "packetsRecv": io_stat.packets_recv
+                            "packetsRecv": io_stat.packets_recv,
+                            "ssid": wlan_info.get("ssid"),
+                            "protocol": wlan_info.get("protocol"),
+                            "radioType": wlan_info.get("radioType"),
+                            "securityType": wlan_info.get("securityType"),
+                            "band": wlan_info.get("band"),
+                            "channel": wlan_info.get("channel"),
+                            "currentBandwidth": wlan_info.get("currentBandwidth"),
+                            "signalPercent": wlan_info.get("signalPercent"),
+                            "supportedProtocols": wlan_info.get("supportedProtocols"),
+                            "supportedBandwidths": wlan_info.get("supportedBandwidths"),
                         }
+                        data["wifi"] = wifi_obj
                         break
             except Exception:
                 pass
 
+        seen_descs = set()
         if self.wmi_client:
             try:
                 for nic in self.wmi_client.Win32_NetworkAdapterConfiguration(IPEnabled=True):
                     desc = (nic.Description or "Network Adapter").strip()
+                    desc_low = desc.lower()
+                    seen_descs.add(desc_low)
                     mac = (nic.MACAddress or "").strip()
                     ips = list(nic.IPAddress or [])
                     subnets = list(nic.IPSubnet or [])
@@ -3187,25 +3712,426 @@ class HardwareCollector:
                     ipv4 = [ip for ip in ips if "." in ip]
                     ipv6 = [ip for ip in ips if ":" in ip]
 
+                    rt = runtime_adapters.get(desc_low, {})
+                    ctrl_max = reg_speeds.get(desc_low)
+                    is_eth = ("ethernet" in desc_low or "pci" in rt.get("pnpDeviceId", "").lower()) and not any(w in desc_low for w in ["wi-fi", "wireless", "wlan"])
+
                     data["interfaces"].append({
                         "description": desc,
+                        "adapterName": rt.get("name", ""),
                         "macAddress": mac,
                         "ipv4": ipv4[0] if ipv4 else "N/A",
                         "ipv6": ipv6[0] if ipv6 else "N/A",
                         "subnetMask": subnets[0] if subnets else "N/A",
                         "defaultGateway": gateways[0] if gateways else "N/A",
                         "dnsServers": dns,
-                        "dhcpEnabled": bool(dhcp)
+                        "dhcpEnabled": bool(dhcp),
+                        "connected": rt.get("connected", True),
+                        "controllerMaxSpeed": ctrl_max,
+                        "currentLinkSpeed": rt.get("currentLinkSpeed"),
+                        "isEthernet": is_eth,
                     })
             except Exception:
                 pass
 
+        # Also include physical Ethernet controllers even when disconnected (IPEnabled=False)
+        try:
+            if self.wmi_client:
+                for na in self.wmi_client.Win32_NetworkAdapter(PhysicalAdapter=True):
+                    desc = (getattr(na, "Name", "") or getattr(na, "Description", "") or "").strip()
+                    desc_low = desc.lower()
+                    if not desc or desc_low in seen_descs:
+                        continue
+                    pnp_id = (getattr(na, "PNPDeviceID", "") or "").upper()
+                    # Only include hardware PCI/USB Ethernet adapters (skip virtual/Bluetooth adapters)
+                    if not (pnp_id.startswith("PCI\\") or pnp_id.startswith("USB\\")):
+                        continue
+                    if any(w in desc_low for w in ["wi-fi", "wireless", "wlan", "bluetooth"]):
+                        continue
+                    seen_descs.add(desc_low)
+                    rt = runtime_adapters.get(desc_low, {})
+                    ctrl_max = reg_speeds.get(desc_low) or self._format_speed_bps(getattr(na, "MaxSpeed", None))
+                    raw_mac = (getattr(na, "MACAddress", "") or rt.get("macAddress", "") or "").strip()
+                    conn_status = getattr(na, "NetConnectionStatus", None)
+                    is_connected = rt.get("connected", conn_status == 2)
+                    cur_link = rt.get("currentLinkSpeed")
+                    if not cur_link:
+                        cur_link = self._format_speed_bps(getattr(na, "Speed", None)) if is_connected else "Disconnected (0 Mbps)"
+
+                    data["interfaces"].append({
+                        "description": desc,
+                        "adapterName": (getattr(na, "NetConnectionID", "") or rt.get("name", "") or "Ethernet").strip(),
+                        "macAddress": raw_mac or "N/A",
+                        "ipv4": "Disconnected",
+                        "ipv6": "N/A",
+                        "subnetMask": "N/A",
+                        "defaultGateway": "N/A",
+                        "dnsServers": [],
+                        "dhcpEnabled": True,
+                        "connected": is_connected,
+                        "controllerMaxSpeed": ctrl_max,
+                        "currentLinkSpeed": cur_link,
+                        "isEthernet": True,
+                    })
+        except Exception:
+            pass
+
         return data
+
+    _BT_LMP_VERSIONS = {
+        0: "1.0b",
+        1: "1.1",
+        2: "1.2",
+        3: "2.0 + EDR",
+        4: "2.1 + EDR",
+        5: "3.0 + HS",
+        6: "4.0",
+        7: "4.1",
+        8: "4.2",
+        9: "5.0",
+        10: "5.1",
+        11: "5.2",
+        12: "5.3",
+        13: "5.4",
+        14: "6.0",
+    }
+
+    _BT_SIG_MANUFACTURERS = {
+        0: "Ericsson",
+        2: "Intel Corp.",
+        10: "Qualcomm",
+        13: "Texas Instruments",
+        15: "Broadcom",
+        29: "Qualcomm (CSR)",
+        48: "STMicroelectronics",
+        70: "MediaTek, Inc.",
+        76: "Apple, Inc.",
+        93: "Realtek Semiconductor",
+        117: "Samsung Electronics",
+        224: "Google",
+    }
+
+    def _query_winrt_bluetooth_adapter(self):
+        """Queries Windows.Devices.Bluetooth.BluetoothAdapter & Radio state via WinRT."""
+        ps_script = (
+            "Add-Type -AssemblyName System.Runtime.WindowsRuntime; "
+            "$m = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { "
+            "$_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and "
+            "$_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]; "
+            "function Aw($t, $ty) { $tk = $m.MakeGenericMethod($ty).Invoke($null, @($t)); $tk.Wait(-1) | Out-Null; $tk.Result }; "
+            "[Windows.Devices.Bluetooth.BluetoothAdapter, Windows.Devices.Bluetooth, ContentType=WindowsRuntime] | Out-Null; "
+            "[Windows.Devices.Radios.Radio, Windows.Devices.Radios, ContentType=WindowsRuntime] | Out-Null; "
+            "$ad = Aw ([Windows.Devices.Bluetooth.BluetoothAdapter]::GetDefaultAsync()) ([Windows.Devices.Bluetooth.BluetoothAdapter]); "
+            "if (-not $ad) { '{}' ; exit 0 }; "
+            "$rd = $null; try { $rd = Aw ($ad.GetRadioAsync()) ([Windows.Devices.Radios.Radio]) } catch {}; "
+            "[pscustomobject]@{ "
+            "deviceId = $ad.DeviceId; "
+            "bluetoothAddress = $ad.BluetoothAddress; "
+            "isClassicSupported = [bool]$ad.IsClassicSupported; "
+            "isLowEnergySupported = [bool]$ad.IsLowEnergySupported; "
+            "isCentralRoleSupported = [bool]$ad.IsCentralRoleSupported; "
+            "isPeripheralRoleSupported = [bool]$ad.IsPeripheralRoleSupported; "
+            "isAdvertisementOffloadSupported = [bool]$ad.IsAdvertisementOffloadSupported; "
+            "areClassicSecureConnectionsSupported = [bool]$ad.AreClassicSecureConnectionsSupported; "
+            "areLowEnergySecureConnectionsSupported = [bool]$ad.AreLowEnergySecureConnectionsSupported; "
+            "isExtendedAdvertisingSupported = [bool]$ad.IsExtendedAdvertisingSupported; "
+            "isLowEnergyCodedPhySupported = [bool]$ad.IsLowEnergyCodedPhySupported; "
+            "isLowEnergyUncoded2MPhySupported = [bool]$ad.IsLowEnergyUncoded2MPhySupported; "
+            "maxAdvertisementDataLength = $ad.MaxAdvertisementDataLength; "
+            "radioState = if ($rd) { $rd.State.ToString() } else { 'Unknown' } "
+            "} | ConvertTo-Json -Compress"
+        )
+        try:
+            import base64
+            enc = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
+            out = subprocess.check_output(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc],
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+                timeout=8,
+                text=True,
+                stderr=subprocess.DEVNULL,
+            ).strip()
+            if out and out.startswith("{"):
+                return json.loads(out)
+        except Exception:
+            pass
+        return {}
+
+    def _read_devnode_properties(self, instance_id):
+        """Reads Windows PnP DEVPROPKEY values via cfgmgr32 without requiring elevation."""
+        props = {}
+        try:
+            import uuid
+            from ctypes import wintypes
+
+            class DEVPROPKEY(ctypes.Structure):
+                _fields_ = [("fmtid", ctypes.c_ubyte * 16), ("pid", wintypes.ULONG)]
+
+            cfgmgr = ctypes.windll.cfgmgr32
+            dev_inst = wintypes.DWORD(0)
+            if cfgmgr.CM_Locate_DevNodeW(ctypes.byref(dev_inst), ctypes.c_wchar_p(instance_id), 0) != 0:
+                return props
+
+            def get_prop(guid_str, pid):
+                g = uuid.UUID(guid_str)
+                key = DEVPROPKEY()
+                ctypes.memmove(key.fmtid, g.bytes_le, 16)
+                key.pid = pid
+                ptype = wintypes.ULONG(0)
+                sz = wintypes.ULONG(0)
+                cr = cfgmgr.CM_Get_DevNode_PropertyW(dev_inst, ctypes.byref(key), ctypes.byref(ptype), None, ctypes.byref(sz), 0)
+                if cr != 0x0000001A or sz.value == 0:  # CR_BUFFER_SMALL
+                    return None
+                buf = (ctypes.c_ubyte * sz.value)()
+                cr = cfgmgr.CM_Get_DevNode_PropertyW(dev_inst, ctypes.byref(key), ctypes.byref(ptype), buf, ctypes.byref(sz), 0)
+                if cr != 0:
+                    return None
+                raw = bytes(buf[:sz.value])
+                t = ptype.value & 0xFFFF
+                if t == 0x03:  # BYTE
+                    return raw[0] if raw else None
+                if t == 0x05:  # UINT16
+                    return int.from_bytes(raw[:2], "little") if len(raw) >= 2 else None
+                if t == 0x07:  # UINT32
+                    return int.from_bytes(raw[:4], "little") if len(raw) >= 4 else None
+                if t == 0x09:  # UINT64
+                    return int.from_bytes(raw[:8], "little") if len(raw) >= 8 else None
+                if t == 0x12:  # STRING
+                    return raw.decode("utf-16le", errors="ignore").rstrip("\x00")
+                if t == 0x2012:  # STRING_LIST
+                    return [s for s in raw.decode("utf-16le", errors="ignore").split("\x00") if s]
+                return None
+
+            bt_guid = "{A92F26CA-EDA7-4B1D-9DB2-27B68AA5A2EB}"
+            dev_guid = "{a45c254e-df1c-4efd-8020-67d146a850e0}"
+            drv_guid = "{a8b865dd-2e3d-4094-ad97-e593a70c75d6}"
+            rel_guid = "{4340a6c5-93fa-4706-972c-7b648008a5a7}"
+            name_guid = "{b725f130-47ef-101a-a5f1-02608c9eebac}"
+
+            props["btAddress"] = get_prop(bt_guid, 1)
+            props["btManufacturerId"] = get_prop(bt_guid, 2)
+            props["lmpVersion"] = get_prop(bt_guid, 4)
+            props["lmpSubversion"] = get_prop(bt_guid, 5)
+            props["hciVersion"] = get_prop(bt_guid, 6)
+            props["hciRevision"] = get_prop(bt_guid, 7)
+            props["maxAdLength"] = get_prop(bt_guid, 17)
+            props["deviceDesc"] = get_prop(dev_guid, 2)
+            props["service"] = get_prop(dev_guid, 6)
+            props["manufacturer"] = get_prop(dev_guid, 13)
+            props["friendlyName"] = get_prop(dev_guid, 14) or get_prop(name_guid, 10)
+            props["driverVersion"] = get_prop(drv_guid, 3)
+            props["driverProvider"] = get_prop(drv_guid, 9)
+            props["children"] = get_prop(rel_guid, 9) or []
+        except Exception:
+            pass
+        return props
+
+    def _enumerate_present_bluetooth_radios(self):
+        """Enumerates present Bluetooth radio controller devnodes via CfgMgr32 (with WMI fallback)."""
+        radios = []
+        seen_ids = set()
+        try:
+            from ctypes import wintypes
+            cfgmgr = ctypes.windll.cfgmgr32
+            flags = 0x00000200 | 0x00000100  # CM_GETIDLIST_FILTER_CLASS | CM_GETIDLIST_FILTER_PRESENT
+            bt_class_guid = ctypes.c_wchar_p("{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}")
+            sz = wintypes.ULONG(0)
+            if cfgmgr.CM_Get_Device_ID_List_SizeW(ctypes.byref(sz), bt_class_guid, flags) == 0 and sz.value > 0:
+                buf = (ctypes.c_wchar * sz.value)()
+                if cfgmgr.CM_Get_Device_ID_ListW(bt_class_guid, buf, sz, flags) == 0:
+                    for dev_id in ctypes.wstring_at(buf, sz.value).split("\x00"):
+                        dev_id = dev_id.strip()
+                        if not dev_id:
+                            continue
+                        upper_id = dev_id.upper()
+                        if any(upper_id.startswith(p) for p in ("BTH\\", "BTHENUM\\", "BTHLE\\", "BTHLEDEVICE\\", "SWD\\")):
+                            continue
+                        if upper_id in seen_ids:
+                            continue
+                        props = self._read_devnode_properties(dev_id)
+                        svc = str(props.get("service") or "").strip().upper()
+                        if svc in ("BTHUSB", "BTHMINI", "BTHUART", "BTHSDIO") or any(
+                            upper_id.startswith(p) for p in ("USB\\", "PCI\\", "ACPI\\", "SD\\", "UART\\")
+                        ):
+                            seen_ids.add(upper_id)
+                            radios.append({
+                                "name": str(props.get("friendlyName") or props.get("deviceDesc") or "Bluetooth Adapter").strip(),
+                                "deviceId": dev_id,
+                                "manufacturer": str(props.get("manufacturer") or "").strip(),
+                                "status": "OK",
+                                "props": props,
+                            })
+        except Exception:
+            pass
+
+        if not radios and self.wmi_client:
+            try:
+                for pnp in self.wmi_client.Win32_PnPEntity(PNPClass="Bluetooth"):
+                    dev_id = (getattr(pnp, "DeviceID", "") or getattr(pnp, "PNPDeviceID", "") or "").strip()
+                    svc = (getattr(pnp, "Service", "") or "").strip().upper()
+                    upper_id = dev_id.upper()
+                    if any(upper_id.startswith(p) for p in ("BTH\\", "BTHENUM\\", "BTHLE\\", "BTHLEDEVICE\\", "SWD\\")):
+                        continue
+                    if upper_id not in seen_ids and (
+                        svc in ("BTHUSB", "BTHMINI", "BTHUART", "BTHSDIO")
+                        or any(upper_id.startswith(p) for p in ("USB\\", "PCI\\", "ACPI\\", "SD\\", "UART\\"))
+                    ):
+                        seen_ids.add(upper_id)
+                        radios.append({
+                            "name": (getattr(pnp, "Name", "") or "Bluetooth Adapter").strip(),
+                            "deviceId": dev_id,
+                            "manufacturer": (getattr(pnp, "Manufacturer", "") or "").strip(),
+                            "status": (getattr(pnp, "Status", "") or "OK").strip(),
+                            "props": self._read_devnode_properties(dev_id),
+                        })
+            except Exception:
+                pass
+
+        return radios
+
+    def _get_bluetooth_details(self):
+        """Collects Bluetooth controller version (LMP/HCI), driver, MAC address, profiles, and hardware capabilities."""
+        adapters = []
+        winrt = self._query_winrt_bluetooth_adapter()
+
+        # Collect Windows BTHPORT supported services as profile baseline
+        reg_profiles = []
+        try:
+            import winreg
+            prof_names = {
+                "{00001101-0000-1000-8000-00805f9b34fb}": "Serial Port (SPP)",
+                "{00001103-0000-1000-8000-00805f9b34fb}": "Dial-Up Networking (DUN)",
+                "{0000110a-0000-1000-8000-00805f9b34fb}": "A2DP Audio Source",
+                "{0000110b-0000-1000-8000-00805f9b34fb}": "A2DP Audio Sink",
+                "{0000110e-0000-1000-8000-00805f9b34fb}": "AVRCP Media Control",
+                "{00001115-0000-1000-8000-00805f9b34fb}": "Personal Area Network (PANU)",
+                "{0000111e-0000-1000-8000-00805f9b34fb}": "Hands-Free (HFP)",
+                "{00001124-0000-1000-8000-00805f9b34fb}": "Human Interface Device (HID)",
+            }
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters\SupportedServices") as k:
+                idx = 0
+                while True:
+                    try:
+                        vname, vval, _ = winreg.EnumValue(k, idx)
+                        idx += 1
+                        if vval == 1 and vname.lower() in prof_names:
+                            reg_profiles.append(prof_names[vname.lower()])
+                    except OSError:
+                        break
+        except Exception:
+            pass
+
+        radio_candidates = self._enumerate_present_bluetooth_radios()
+
+        for cand in radio_candidates:
+            props = cand.get("props") or self._read_devnode_properties(cand["deviceId"])
+            lmp_num = props.get("lmpVersion")
+            lmp_sub = props.get("lmpSubversion")
+            hci_num = props.get("hciVersion")
+            hci_rev = props.get("hciRevision")
+
+            bt_core = self._BT_LMP_VERSIONS.get(lmp_num) if isinstance(lmp_num, int) else None
+            bt_version_str = f"Bluetooth {bt_core}" if bt_core else "N/A"
+            lmp_str = f"{lmp_num}.{lmp_sub}" if isinstance(lmp_num, int) and isinstance(lmp_sub, int) else (str(lmp_num) if isinstance(lmp_num, int) else "N/A")
+            hci_str = f"{hci_num}.{hci_rev}" if isinstance(hci_num, int) and isinstance(hci_rev, int) else (str(hci_num) if isinstance(hci_num, int) else "N/A")
+
+            sig_id = props.get("btManufacturerId")
+            sig_name = self._BT_SIG_MANUFACTURERS.get(sig_id) if isinstance(sig_id, int) else None
+            mfg_raw = props.get("manufacturer") or props.get("driverProvider") or cand.get("manufacturer") or ""
+            if sig_name and isinstance(sig_id, int):
+                mfg_str = f"{sig_name} (0x{sig_id:04X})"
+            elif isinstance(sig_id, int) and mfg_raw:
+                mfg_str = f"{mfg_raw} (0x{sig_id:04X})"
+            else:
+                mfg_str = mfg_raw or "Unknown"
+
+            addr_num = props.get("btAddress")
+            winrt_dev_id = (winrt.get("deviceId") or "").upper()
+            matches_winrt = bool(winrt) and (
+                cand["deviceId"].replace("\\", "#").upper() in winrt_dev_id
+                or (isinstance(addr_num, int) and addr_num == winrt.get("bluetoothAddress"))
+                or len(radio_candidates) == 1
+            )
+            if not isinstance(addr_num, int) and matches_winrt:
+                addr_num = winrt.get("bluetoothAddress")
+
+            mac_str = "N/A"
+            if isinstance(addr_num, int) and addr_num > 0:
+                try:
+                    mac_str = ":".join(f"{b:02X}" for b in addr_num.to_bytes(6, "big"))
+                except Exception:
+                    pass
+
+            features = []
+            if matches_winrt:
+                feature_map = [
+                    ("isClassicSupported", "Bluetooth Classic (BR/EDR)"),
+                    ("isLowEnergySupported", "Bluetooth Low Energy (LE)"),
+                    ("isLowEnergyUncoded2MPhySupported", "LE 2M PHY (High Speed)"),
+                    ("isLowEnergyCodedPhySupported", "LE Coded PHY (Long Range)"),
+                    ("isExtendedAdvertisingSupported", "Extended Advertising"),
+                    ("areLowEnergySecureConnectionsSupported", "LE Secure Connections"),
+                    ("areClassicSecureConnectionsSupported", "Classic Secure Connections"),
+                    ("isAdvertisementOffloadSupported", "Advertisement Offload"),
+                    ("isCentralRoleSupported", "Central Role"),
+                    ("isPeripheralRoleSupported", "Peripheral Role"),
+                ]
+                for key, label in feature_map:
+                    if winrt.get(key) is True:
+                        features.append(label)
+
+            # Supplement features from PnP children if WinRT didn't provide transport breakdown
+            child_list = props.get("children") or []
+            profiles = list(reg_profiles)
+            child_profile_map = {
+                "MS_BTHBRB": "BR/EDR Core Transport",
+                "MS_BTHLE": "LE GATT Transport",
+                "MS_RFCOMM": "RFCOMM Serial Transport",
+                "MS_BTHPAN": "PAN Network Adapter",
+                "MS_BTHMODEM": "Bluetooth Modem",
+            }
+            for ch in child_list:
+                ch_u = ch.upper()
+                for token, plabel in child_profile_map.items():
+                    if token in ch_u and plabel not in profiles:
+                        profiles.append(plabel)
+            if not features and child_list:
+                if any("MS_BTHBRB" in c.upper() for c in child_list):
+                    features.append("Bluetooth Classic (BR/EDR)")
+                if any("MS_BTHLE" in c.upper() for c in child_list):
+                    features.append("Bluetooth Low Energy (LE)")
+
+            max_ad = (winrt.get("maxAdvertisementDataLength") if matches_winrt else None) or props.get("maxAdLength")
+            radio_state = winrt.get("radioState") if matches_winrt else cand.get("status", "OK")
+
+            adapters.append({
+                "name": cand["name"],
+                "deviceId": cand["deviceId"],
+                "manufacturer": mfg_str,
+                "bluetoothVersion": bt_version_str,
+                "lmpVersionNum": lmp_num,
+                "lmpVersion": lmp_str,
+                "hciVersion": hci_str,
+                "macAddress": mac_str,
+                "driverVersion": props.get("driverVersion") or "N/A",
+                "driverProvider": props.get("driverProvider") or mfg_raw or "N/A",
+                "radioState": radio_state or "OK",
+                "maxAdPayloadBytes": max_ad,
+                "features": features,
+                "profiles": profiles,
+            })
+
+        return {
+            "detected": len(adapters) > 0,
+            "adapters": adapters,
+            "primary": adapters[0] if adapters else None,
+        }
 
     def get_peripherals_and_audio(self):
         data = {
             "soundDevices": [],
             "usbDevices": [],
+            "bluetooth": {"detected": False, "adapters": [], "primary": None},
             "battery": {
                 "hasBattery": False,
                 "percent": 100,
@@ -3279,6 +4205,7 @@ class HardwareCollector:
             except Exception:
                 pass
 
+        data["bluetooth"] = self._get_bluetooth_details()
         data["battery"] = self.get_battery_details()
         return data
 
@@ -3305,7 +4232,7 @@ class HardwareCollector:
             "cycleCount": None,
             "voltage": "N/A",
             "designVoltage": "N/A",
-            "temperature": "Ambient (29 °C)",
+            "temperature": "N/A",
             "manufactureDate": None,
             "firstUseDate": None,
             "estimatedRuntime": "N/A",
@@ -3506,8 +4433,6 @@ class HardwareCollector:
             data["remainingCapacityMWh"] = rem
             data["remainingCapacity"] = f"{rem:,} mWh ({rem / 1000.0:.1f} Wh)"
 
-        # 6. Check Lenovo Vantage LevelDB database for true hardware manufacture date, first use date, cycle count, and temperature
-
         # 6. Fallback dates from BIOS release date and OS install date
         if not data["manufactureDate"] and self.wmi_client:
             try:
@@ -3572,31 +4497,8 @@ class HardwareCollector:
         is_supported = False
         detected_method = None
 
-        # 1. Virtual Power Controller / Charging Mode Library (Lenovo / VPC)
-        vantage_addin_base = r"C:\ProgramData\Lenovo\Vantage\Addins\IdeaNotebookAddin"
-        if os.path.exists(vantage_addin_base):
-            for root, dirs, files in os.walk(vantage_addin_base):
-                if "PowerBattery.dll" in files:
-                    dll_path = os.path.join(root, "PowerBattery.dll")
-                    try:
-                        dll = ctypes.WinDLL(dll_path)
-                        ctor = getattr(dll, "??0CChargingMode@PowerBattery@@QEAA@XZ", None)
-                        does_sup = getattr(dll, "?DoesSupportConservationMode@CChargingMode@PowerBattery@@QEBAHXZ", None)
-                        if ctor and does_sup:
-                            ctor.argtypes = [ctypes.c_void_p]
-                            ctor.restype = ctypes.c_void_p
-                            does_sup.argtypes = [ctypes.c_void_p]
-                            does_sup.restype = ctypes.c_int
-                            buf = ctypes.create_string_buffer(512)
-                            ctor(buf)
-                            if bool(does_sup(buf)):
-                                is_supported = True
-                                detected_method = "Hardware Virtual Power Controller Interface"
-                    except Exception:
-                        pass
-                    break
-
-        if not is_supported and os.path.exists(r"\\.\EnergyDrv"):
+        # 1. Virtual Power Controller / Charging Mode Driver
+        if os.path.exists(r"\\.\EnergyDrv"):
             is_supported = True
             detected_method = "ACPI Virtual Power Controller Driver"
 
@@ -4024,7 +4926,21 @@ class HardwareCollector:
             except Exception:
                 pass
 
-        gpu_load = self.gpu_monitor.get_gpu_load()
+        if not self.gpu_monitor.hardware_luids:
+            dxgi_hw = [
+                da["luid"] for da in query_dxgi_adapters()
+                if da.get("vendorId") in (0x10DE, 0x1002, 0x8086) and da.get("luid")
+            ]
+            if dxgi_hw:
+                self.gpu_monitor.set_hardware_luids(dxgi_hw)
+
+        loads_by_luid = self.gpu_monitor.get_gpu_loads_by_luid()
+        if self.gpu_monitor.hardware_luids:
+            per_luid = [loads_by_luid.get(l, 0.0) for l in self.gpu_monitor.hardware_luids]
+            gpu_load = per_luid[0] if per_luid[0] > 0 else max(per_luid)
+        else:
+            per_luid = []
+            gpu_load = self.gpu_monitor.get_gpu_load()
 
         bat_live = None
         if psutil:
@@ -4046,7 +4962,8 @@ class HardwareCollector:
                 "cores": cpu_cores
             },
             "gpu": {
-                "load": gpu_load
+                "load": gpu_load,
+                "loadsByLuid": loads_by_luid
             },
             "memory": {
                 "percentUsed": mem_percent,

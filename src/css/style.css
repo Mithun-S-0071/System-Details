@@ -85,44 +85,47 @@ body {
 
 /* Header */
 .top-header {
-    height: 64px;
+    min-height: 64px;
+    height: auto;
     background: var(--bg-glass);
     backdrop-filter: blur(16px);
     border-bottom: 1px solid var(--border-subtle);
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 0 24px;
+    padding: 8px 24px;
     z-index: 100;
 }
 
 .header-brand {
     display: flex;
     align-items: center;
-    gap: 14px;
+    gap: 16px;
 }
 
 .brand-logo-frame {
-    width: 42px;
-    height: 42px;
-    border-radius: var(--radius-md);
-    background: #ffffff;
-    border: 1px solid var(--border-subtle);
     display: flex;
     align-items: center;
-    justify-content: center;
-    padding: 6px;
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06);
+    justify-content: flex-start;
+    flex-shrink: 0;
+    background: transparent;
+    border: none;
+    padding: 0;
+    box-shadow: none;
     transition: var(--transition-fast);
 }
 .brand-logo-frame:hover {
-    border-color: var(--accent-cyan);
-    box-shadow: var(--shadow-glow);
+    transform: scale(1.02);
+    filter: drop-shadow(0 2px 6px rgba(2, 132, 199, 0.22));
 }
 .brand-logo-frame img {
-    max-width: 100%;
-    max-height: 100%;
+    height: 36px;
+    width: auto;
+    max-width: 150px;
+    max-height: 44px;
     object-fit: contain;
+    display: block;
+    border-radius: 4px;
 }
 
 .brand-meta h1 {
@@ -464,21 +467,23 @@ body {
     border-radius: var(--radius-md);
 }
 .mobo-brand-logo-frame {
-    width: 60px;
-    height: 38px;
-    background: #ffffff;
-    border: 1px solid rgba(0, 0, 0, 0.09);
-    border-radius: var(--radius-sm);
     display: flex;
     align-items: center;
-    justify-content: center;
-    padding: 4px 8px;
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.04);
+    justify-content: flex-start;
+    flex-shrink: 0;
+    background: transparent;
+    border: none;
+    padding: 0;
+    box-shadow: none;
 }
 .mobo-brand-logo-frame img {
-    max-width: 100%;
-    max-height: 100%;
+    height: 42px;
+    width: auto;
+    max-width: 170px;
+    max-height: 48px;
     object-fit: contain;
+    display: block;
+    border-radius: 4px;
 }
 .mobo-brand-text {
     display: flex;
@@ -496,6 +501,40 @@ body {
     font-size: 13px;
     font-weight: 700;
     color: var(--text-primary);
+}
+
+/* Bluetooth Feature & Profile Badges */
+.bt-section-block {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border-subtle);
+}
+.bt-section-title {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.6px;
+    text-transform: uppercase;
+    color: var(--text-secondary);
+    margin-bottom: 8px;
+}
+.bt-feature-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.bt-feature-chip {
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(2, 132, 199, 0.08);
+    border: 1px solid rgba(2, 132, 199, 0.2);
+    color: var(--accent-cyan);
+}
+.bt-profile-chip {
+    background: rgba(5, 150, 105, 0.08);
+    border-color: rgba(5, 150, 105, 0.22);
+    color: var(--accent-emerald);
 }
 
 /* Quick Gauges Row */
@@ -719,6 +758,55 @@ body {
 }
 .ssd-stat-val.tbw-val {
     color: var(--accent-cyan);
+}
+
+.smart-drive-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 10px 0 12px 0;
+}
+.smart-drive-tab {
+    background: #f8fafc;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition: var(--transition-fast);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+.smart-drive-tab:hover {
+    border-color: var(--accent-cyan);
+    color: var(--text-primary);
+}
+.smart-drive-tab.active {
+    background: rgba(2, 132, 199, 0.12);
+    border-color: var(--accent-cyan);
+    color: var(--accent-cyan);
+}
+.smart-drive-section {
+    margin-bottom: 18px;
+}
+.smart-drive-section:last-child {
+    margin-bottom: 0;
+}
+.smart-drive-section-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 8px 12px;
+    background: #f1f5f9;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    margin-top: 8px;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text-primary);
 }
 
 .smart-table-container {

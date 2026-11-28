@@ -596,14 +596,18 @@ function renderStorageDisks(disks) {
         const div = document.createElement('div');
         div.className = 'card disk-card';
 
-        let ssdTelemetryHtml = '';
+        let telemetryHtml = '';
+        let healthColor = 'var(--accent-emerald)';
+
         if (isSsd) {
-            const healthPct = disk.ssdHealthPercent !== null && disk.ssdHealthPercent !== undefined ? disk.ssdHealthPercent : 100;
-            const wearPct = disk.ssdWearPercent !== null && disk.ssdWearPercent !== undefined ? disk.ssdWearPercent : Math.max(0, 100 - healthPct);
-            
-            let healthColor = 'var(--accent-emerald)';
+            const hasHealthPct = disk.ssdHealthPercent !== null && disk.ssdHealthPercent !== undefined;
+            const healthPct = hasHealthPct ? disk.ssdHealthPercent : 0;
+            const wearPct = (disk.ssdWearPercent !== null && disk.ssdWearPercent !== undefined) ? disk.ssdWearPercent : (hasHealthPct ? Math.max(0, 100 - healthPct) : null);
+
             let healthGradient = 'linear-gradient(90deg, #059669, #10b981)';
-            if (healthPct < 60) {
+            if (!hasHealthPct) {
+                healthColor = 'var(--text-muted)';
+            } else if (healthPct < 60) {
                 healthColor = 'var(--accent-rose)';
                 healthGradient = 'linear-gradient(90deg, #e11d48, #f43f5e)';
             } else if (healthPct < 85) {
@@ -611,23 +615,23 @@ function renderStorageDisks(disks) {
                 healthGradient = 'linear-gradient(90deg, #d97706, #f59e0b)';
             }
 
-            ssdTelemetryHtml = `
-                <!-- SSD Highlighted Wear & Health Showcase -->
+            telemetryHtml = `
+                <!-- SSD Health, TBW, Power-On Time, Power Cycles & Link Speed -->
                 <div class="ssd-health-banner">
                     <div class="ssd-health-header">
                         <div class="ssd-health-title-group">
                             <span class="ssd-health-icon">🛡️</span>
                             <div class="ssd-health-label-col">
-                                <span class="ssd-health-main-label">ESTIMATED REMAINING HEALTH</span>
-                                <span class="ssd-wear-tag">Wear Indicator: <strong>${wearPct}% wear</strong></span>
+                                <span class="ssd-health-main-label">REMAINING HEALTH</span>
+                                <span class="ssd-wear-tag">Wear Indicator: <strong>${wearPct !== null ? wearPct + '% wear' : 'N/A'}</strong></span>
                             </div>
                         </div>
                         <div class="ssd-health-score" style="color: ${healthColor};">
-                            ${healthPct}%
+                            ${hasHealthPct ? healthPct + '%' : 'N/A'}
                         </div>
                     </div>
                     <div class="ssd-health-bar-track">
-                        <div class="ssd-health-bar-fill" style="width: ${healthPct}%; background: ${healthGradient};"></div>
+                        <div class="ssd-health-bar-fill" style="width: ${hasHealthPct ? healthPct : 0}%; background: ${healthGradient};"></div>
                     </div>
                     <div class="ssd-stats-row">
                         <div class="ssd-stat-pill">
@@ -642,40 +646,92 @@ function renderStorageDisks(disks) {
                             <span class="ssd-stat-label">POWER CYCLES</span>
                             <span class="ssd-stat-val">${disk.powerCyclesFormatted || 'N/A'}</span>
                         </div>
+                        <div class="ssd-stat-pill">
+                            <span class="ssd-stat-label">LINKED SPEED</span>
+                            <span class="ssd-stat-val">${disk.linkedSpeed || 'N/A'}</span>
+                        </div>
                     </div>
                 </div>
             `;
         } else {
-            const reallocated = (disk.reallocatedSectors !== undefined && disk.reallocatedSectors !== null) ? disk.reallocatedSectors : 0;
-            const reallocatedColor = reallocated > 0 ? 'var(--accent-rose, #ef4444)' : 'var(--accent-emerald, #10b981)';
-            const reallocatedText = reallocated > 0 ? `${reallocated.toLocaleString()} (Warning)` : '0 (Good)';
+            const hddStatus = disk.health || 'Unknown';
+            const hLow = hddStatus.toLowerCase();
+            if (hLow === 'bad') {
+                healthColor = 'var(--accent-rose, #ef4444)';
+            } else if (hLow === 'caution') {
+                healthColor = 'var(--accent-amber, #f59e0b)';
+            } else if (hLow === 'good') {
+                healthColor = 'var(--accent-emerald, #10b981)';
+            } else {
+                healthColor = 'var(--text-muted)';
+            }
 
-            ssdTelemetryHtml = `
-                <!-- HDD Telemetry: Power-on Hours & Reallocated Sectors -->
-                <div class="ssd-stats-row" style="margin: 10px 0 14px 0;">
-                    <div class="ssd-stat-pill">
-                        <span class="ssd-stat-label">POWER-ON HOURS</span>
-                        <span class="ssd-stat-val">${disk.powerOnTimeFormatted || (disk.powerOnHours ? disk.powerOnHours.toLocaleString() + ' Hours' : 'N/A')}</span>
+            const hasReal = disk.reallocatedSectors !== undefined && disk.reallocatedSectors !== null;
+            const reallocatedColor = !hasReal
+                ? 'var(--text-muted)'
+                : (disk.reallocatedSectors > 0 ? (hLow === 'bad' ? 'var(--accent-rose, #ef4444)' : 'var(--accent-amber, #f59e0b)') : 'var(--accent-emerald, #10b981)');
+
+            telemetryHtml = `
+                <!-- HDD Telemetry: Good / Caution / Bad Health & Reallocated Sectors (No TBW / % Health) -->
+                <div class="ssd-health-banner">
+                    <div class="ssd-health-header">
+                        <div class="ssd-health-title-group">
+                            <span class="ssd-health-icon">💽</span>
+                            <div class="ssd-health-label-col">
+                                <span class="ssd-health-main-label">HDD HEALTH STATUS</span>
+                                <span class="ssd-wear-tag">Based on SMART Reallocated Sectors</span>
+                            </div>
+                        </div>
+                        <div class="ssd-health-score" style="color: ${healthColor}; font-size: 1.25rem;">
+                            ${hddStatus}
+                        </div>
                     </div>
-                    <div class="ssd-stat-pill">
-                        <span class="ssd-stat-label">REALLOCATED SECTORS</span>
-                        <span class="ssd-stat-val" style="color: ${reallocatedColor}; font-weight: 700;">${reallocatedText}</span>
+                    <div class="ssd-stats-row">
+                        <div class="ssd-stat-pill">
+                            <span class="ssd-stat-label">REALLOCATED SECTORS</span>
+                            <span class="ssd-stat-val" style="color: ${reallocatedColor}; font-weight: 700;">${disk.reallocatedSectorsFormatted || 'N/A'}</span>
+                        </div>
+                        <div class="ssd-stat-pill">
+                            <span class="ssd-stat-label">POWER-ON HOURS</span>
+                            <span class="ssd-stat-val">${disk.powerOnTimeFormatted || 'N/A'}</span>
+                        </div>
+                        <div class="ssd-stat-pill">
+                            <span class="ssd-stat-label">POWER CYCLES</span>
+                            <span class="ssd-stat-val">${disk.powerCyclesFormatted || 'N/A'}</span>
+                        </div>
+                        <div class="ssd-stat-pill">
+                            <span class="ssd-stat-label">ROTATION RATE</span>
+                            <span class="ssd-stat-val">${disk.rotationRateFormatted || 'N/A'}</span>
+                        </div>
+                        <div class="ssd-stat-pill">
+                            <span class="ssd-stat-label">LINKED SPEED</span>
+                            <span class="ssd-stat-val">${disk.linkedSpeed || 'N/A'}</span>
+                        </div>
                     </div>
                 </div>
             `;
         }
+
+        const rpmSpecRow = !isSsd
+            ? `<div class="spec-row"><span class="spec-label">Rotation Rate</span><span class="spec-val">${disk.rotationRateFormatted || 'N/A'}</span></div>`
+            : '';
 
         div.innerHTML = `
             <div class="card-header">
                 <span class="card-title">Drive ${disk.index}: ${disk.model}</span>
                 <span class="media-badge ${mediaClass}">${disk.mediaType || 'Storage'} • ${disk.busType || 'Internal'}</span>
             </div>
-            ${ssdTelemetryHtml}
+            ${telemetryHtml}
             <div class="spec-list">
                 <div class="spec-row">
                     <span class="spec-label">Bus Interface</span>
                     <span class="spec-val">${disk.busType}</span>
                 </div>
+                <div class="spec-row">
+                    <span class="spec-label">Link Speed</span>
+                    <span class="spec-val">${disk.linkedSpeed || 'N/A'}</span>
+                </div>
+                ${rpmSpecRow}
                 <div class="spec-row">
                     <span class="spec-label">Capacity</span>
                     <span class="spec-val" style="color: var(--text-primary); font-weight: 700;">${disk.sizeFormatted}</span>
@@ -686,11 +742,11 @@ function renderStorageDisks(disks) {
                 </div>
                 <div class="spec-row">
                     <span class="spec-label">Health Assessment</span>
-                    <span class="spec-val" style="color: var(--accent-emerald); font-weight: 600;">${disk.health || 'Healthy (OK)'}</span>
+                    <span class="spec-val" style="color: ${healthColor}; font-weight: 600;">${disk.health || 'Unknown'}</span>
                 </div>
                 <div class="spec-row">
                     <span class="spec-label">Drive Temperature</span>
-                    <span class="spec-val" style="color: var(--accent-cyan); font-weight: 700;">${disk.temperature ? disk.temperature + ' °C' : 'N/A'}</span>
+                    <span class="spec-val" style="color: var(--accent-cyan); font-weight: 700;">${disk.temperature !== null && disk.temperature !== undefined ? disk.temperature + ' °C' : 'N/A'}</span>
                 </div>
             </div>
         `;
@@ -729,14 +785,18 @@ function renderVolumes(volumes) {
     });
 }
 
+let smartDisksList = [];
+let selectedSmartDriveIndex = null; // null = 'all', or numeric disk.index
+
 function setupSmartTable(disks) {
+    smartDisksList = disks || [];
     allSmartAttributes = [];
-    const noticeEl = document.getElementById('smartTableNotice');
-    
-    disks.forEach(d => {
+
+    smartDisksList.forEach(d => {
         if (d.smartAttributes && d.smartAttributes.length > 0) {
             d.smartAttributes.forEach(attr => {
                 allSmartAttributes.push({
+                    driveIndex: d.index,
                     driveModel: d.model,
                     ...attr
                 });
@@ -744,65 +804,169 @@ function setupSmartTable(disks) {
         }
     });
 
-    if (allSmartAttributes.length === 0) {
-        if (noticeEl) {
-            noticeEl.innerHTML = '<span style="color: var(--accent-amber);">⚠️ No SMART attributes decoded. Run as Administrator to query low-level sector tables.</span>';
+    // Default to the first drive so each drive's SMART table is cleanly separated
+    if (smartDisksList.length > 0) {
+        const stillExists = smartDisksList.some(d => d.index === selectedSmartDriveIndex);
+        if (!stillExists && selectedSmartDriveIndex !== 'all') {
+            selectedSmartDriveIndex = smartDisksList[0].index;
         }
     } else {
-        if (noticeEl) {
-            noticeEl.innerHTML = `<span style="color: var(--accent-emerald); font-weight: 600;">✓ Successfully decoded ${allSmartAttributes.length} SMART telemetry registers across active controllers.</span>`;
-        }
+        selectedSmartDriveIndex = null;
     }
 
-    renderSmartTable(allSmartAttributes);
+    renderSmartDriveTabs();
+
+    const searchInput = document.getElementById('smartSearchInput');
+    const query = searchInput ? searchInput.value.toLowerCase().trim() : '';
+    renderSmartTablesForSelection(query);
 }
 
-function renderSmartTable(attributes) {
-    const tbody = document.getElementById('smartTableBody');
-    if (!tbody) return;
-    tbody.innerHTML = '';
+function renderSmartDriveTabs() {
+    const tabsEl = document.getElementById('smartDriveTabs');
+    if (!tabsEl) return;
+    tabsEl.innerHTML = '';
 
-    if (attributes.length === 0) {
-        tbody.innerHTML = `
+    if (smartDisksList.length === 0) return;
+
+    smartDisksList.forEach(d => {
+        const count = (d.smartAttributes || []).length;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'smart-drive-tab' + (selectedSmartDriveIndex === d.index ? ' active' : '');
+        btn.textContent = `Drive ${d.index}: ${d.model} (${d.mediaType} • ${count})`;
+        btn.addEventListener('click', () => {
+            selectedSmartDriveIndex = d.index;
+            renderSmartDriveTabs();
+            const q = (document.getElementById('smartSearchInput')?.value || '').toLowerCase().trim();
+            renderSmartTablesForSelection(q);
+        });
+        tabsEl.appendChild(btn);
+    });
+
+    if (smartDisksList.length > 1) {
+        const allBtn = document.createElement('button');
+        allBtn.type = 'button';
+        allBtn.className = 'smart-drive-tab' + (selectedSmartDriveIndex === 'all' ? ' active' : '');
+        allBtn.textContent = `All Drives (${allSmartAttributes.length})`;
+        allBtn.addEventListener('click', () => {
+            selectedSmartDriveIndex = 'all';
+            renderSmartDriveTabs();
+            const q = (document.getElementById('smartSearchInput')?.value || '').toLowerCase().trim();
+            renderSmartTablesForSelection(q);
+        });
+        tabsEl.appendChild(allBtn);
+    }
+}
+
+function buildSmartTableHtml(attributes, emptyMsg) {
+    let rowsHtml = '';
+    if (!attributes || attributes.length === 0) {
+        rowsHtml = `
             <tr>
-                <td colspan="8" style="text-align: center; color: var(--text-muted); padding: 24px;">
-                    No SMART registers returned.<br>
-                    Hardware health status reported by storage controller: <strong>Healthy (OK)</strong>
+                <td colspan="8" style="text-align: center; color: var(--text-muted); padding: 20px;">
+                    ${emptyMsg || 'No SMART registers returned for this drive.'}
                 </td>
             </tr>
         `;
+    } else {
+        rowsHtml = attributes.map(attr => {
+            const statusClass = attr.status === 'OK' ? 'status-ok' : (attr.status === 'Warning' ? 'status-warn' : 'status-crit');
+            return `
+                <tr>
+                    <td>${attr.id}</td>
+                    <td><code>${attr.idHex}</code></td>
+                    <td><strong>${attr.name}</strong></td>
+                    <td>${attr.current}</td>
+                    <td>${attr.worst}</td>
+                    <td>${attr.threshold}</td>
+                    <td><code>${attr.raw}</code></td>
+                    <td><span class="status-tag ${statusClass}">${attr.status}</span></td>
+                </tr>
+            `;
+        }).join('');
+    }
+
+    return `
+        <div class="smart-table-container">
+            <table class="smart-table">
+                <thead>
+                    <tr>
+                        <th>ID</th>
+                        <th>Hex</th>
+                        <th>Attribute Name</th>
+                        <th>Current</th>
+                        <th>Worst</th>
+                        <th>Threshold</th>
+                        <th>Raw Value</th>
+                        <th>Status</th>
+                    </tr>
+                </thead>
+                <tbody>${rowsHtml}</tbody>
+            </table>
+        </div>
+    `;
+}
+
+function renderSmartTablesForSelection(query) {
+    const noticeEl = document.getElementById('smartTableNotice');
+    const container = document.getElementById('smartTablesContainer');
+    if (!container) return;
+    container.innerHTML = '';
+
+    const targetDisks = selectedSmartDriveIndex === 'all'
+        ? smartDisksList
+        : smartDisksList.filter(d => d.index === selectedSmartDriveIndex);
+
+    if (targetDisks.length === 0) {
+        if (noticeEl) noticeEl.innerHTML = '<span style="color: var(--accent-amber);">⚠️ No physical drives detected.</span>';
+        container.innerHTML = buildSmartTableHtml([], 'No SMART data loaded yet');
         return;
     }
 
-    attributes.forEach(attr => {
-        const tr = document.createElement('tr');
-        const statusClass = attr.status === 'OK' ? 'status-ok' : (attr.status === 'Warning' ? 'status-warn' : 'status-crit');
-        tr.innerHTML = `
-            <td>${attr.id}</td>
-            <td><code>${attr.idHex}</code></td>
-            <td><strong>${attr.name}</strong></td>
-            <td>${attr.current}</td>
-            <td>${attr.worst}</td>
-            <td>${attr.threshold}</td>
-            <td><code>${attr.raw}</code></td>
-            <td><span class="status-tag ${statusClass}">${attr.status}</span></td>
-        `;
-        tbody.appendChild(tr);
+    const totalDecoded = targetDisks.reduce((sum, d) => sum + (d.smartAttributes || []).length, 0);
+    if (noticeEl) {
+        if (totalDecoded === 0) {
+            noticeEl.innerHTML = `<span style="color: var(--accent-amber);">⚠️ ${targetDisks[0].smartNotice || 'No SMART attributes decoded. Run as Administrator to query low-level sector tables.'}</span>`;
+        } else if (targetDisks.length === 1) {
+            const d = targetDisks[0];
+            noticeEl.innerHTML = `<span style="color: var(--accent-emerald); font-weight: 600;">✓ Decoded ${(d.smartAttributes || []).length} SMART registers for Drive ${d.index}: ${d.model}</span>`;
+        } else {
+            noticeEl.innerHTML = `<span style="color: var(--accent-emerald); font-weight: 600;">✓ Decoded ${totalDecoded} SMART registers across ${targetDisks.length} drives (grouped per drive).</span>`;
+        }
+    }
+
+    targetDisks.forEach(d => {
+        const rawAttrs = d.smartAttributes || [];
+        const filtered = query
+            ? rawAttrs.filter(a =>
+                a.name.toLowerCase().includes(query) ||
+                String(a.id).includes(query) ||
+                a.idHex.toLowerCase().includes(query) ||
+                (d.model && d.model.toLowerCase().includes(query))
+            )
+            : rawAttrs;
+
+        const section = document.createElement('div');
+        section.className = 'smart-drive-section';
+
+        const headerHtml = targetDisks.length > 1
+            ? `<div class="smart-drive-section-header">
+                    <span>Drive ${d.index}: ${d.model} (${d.mediaType} • ${d.busType})</span>
+                    <span class="card-badge">${filtered.length} attributes</span>
+               </div>`
+            : '';
+
+        const emptyMsg = rawAttrs.length === 0
+            ? (d.smartNotice || 'No SMART registers returned for this drive.')
+            : 'No SMART attributes match your search filter.';
+
+        section.innerHTML = headerHtml + buildSmartTableHtml(filtered, emptyMsg);
+        container.appendChild(section);
     });
 }
 
 function filterSmartTable(query) {
-    if (!query) {
-        renderSmartTable(allSmartAttributes);
-        return;
-    }
-    const filtered = allSmartAttributes.filter(a => 
-        a.name.toLowerCase().includes(query) ||
-        String(a.id).includes(query) ||
-        a.idHex.toLowerCase().includes(query) ||
-        (a.driveModel && a.driveModel.toLowerCase().includes(query))
-    );
-    renderSmartTable(filtered);
+    renderSmartTablesForSelection(query);
 }
 
 function renderGraphics(gpus, displays) {
@@ -815,26 +979,34 @@ function renderGraphics(gpus, displays) {
 
     if (gpuContainer) {
         gpuContainer.innerHTML = '';
-        gpus.forEach(gpu => {
+        gpus.forEach((gpu, idx) => {
             const gpuLogo = LogoMapper.getGpuLogo(gpu.name, gpu.vendor);
+            const isPrimaryHw = gpu.isPrimaryHardware !== false && !gpu.isVirtual;
+            const gpuIdx = (gpu.gpuIndex !== undefined && gpu.gpuIndex !== null) ? gpu.gpuIndex : idx;
+            const roleBadge = !isPrimaryHw
+                ? '<span class="card-badge" style="margin-left: 6px; opacity: 0.85;">Secondary / Virtual</span>'
+                : '';
+            const cardTemp = (gpu.temperature !== null && gpu.temperature !== undefined)
+                ? gpu.temperature
+                : (isPrimaryHw && idx === 0 && gTemp !== null && gTemp !== undefined ? gTemp : null);
             const div = document.createElement('div');
             div.className = 'card';
             div.innerHTML = `
                 <div class="card-header">
                     <span class="card-title">
                         ${gpuLogo ? `<img src="${gpuLogo.path}" style="height: 20px; vertical-align: middle; margin-right: 6px;">` : ''}
-                        ${gpu.name}
+                        GPU ${gpuIdx}: ${gpu.name}${roleBadge}
                     </span>
                     <span class="card-badge">${gpu.resolution}</span>
                 </div>
                 <div class="spec-list">
                     <div class="spec-row">
                         <span class="spec-label">Current 3D Engine Load</span>
-                        <span class="spec-val" style="color: var(--accent-purple); font-weight: 700;">${gpu.load !== undefined ? gpu.load + '%' : '0.0%'}</span>
+                        <span class="spec-val" id="gpuLoadVal-${gpuIdx}" style="color: var(--accent-purple); font-weight: 700;">${gpu.load !== undefined ? gpu.load + '%' : '0.0%'}</span>
                     </div>
                     <div class="spec-row">
                         <span class="spec-label">GPU Temperature</span>
-                        <span class="spec-val" style="color: var(--accent-cyan); font-weight: 700;">${(gTemp !== null && gTemp !== undefined) ? `${gTemp} °C` : 'Standby'}</span>
+                        <span class="spec-val" style="color: var(--accent-cyan); font-weight: 700;">${cardTemp !== null ? `${cardTemp} °C` : (isPrimaryHw ? 'Standby' : 'N/A')}</span>
                     </div>
                     <div class="spec-row">
                         <span class="spec-label">Video Memory (VRAM)</span>
@@ -992,8 +1164,35 @@ function renderNetwork(interfaces, wifi) {
         if (badgeSpeed) badgeSpeed.textContent = `${wifi.speedMbps || 0} Mbps`;
         const badgeState = document.getElementById('badgeWifiState');
         if (badgeState) badgeState.textContent = wifi.connected ? 'Connected' : 'Disconnected';
+        const valLinkState = document.getElementById('valWifiLinkState');
+        if (valLinkState) valLinkState.textContent = wifi.connected ? 'Active' : 'Disconnected';
         const valAdapter = document.getElementById('valWifiAdapterName');
         if (valAdapter) valAdapter.textContent = wifi.interface || 'Wi-Fi';
+
+        const ssidDisplay = wifi.ssid ? (wifi.signalPercent ? `${wifi.ssid} (${wifi.signalPercent})` : wifi.ssid) : 'Disconnected';
+        setVal('valWifiSsidSignal', ssidDisplay, '--');
+        setVal('valWifiProtocol', wifi.protocol, 'N/A');
+        setVal('valWifiSecurity', wifi.securityType, 'N/A');
+        setVal('valWifiBandwidth', wifi.currentBandwidth, 'N/A');
+
+        const rowSupProto = document.getElementById('rowWifiSupportedProtocols');
+        if (rowSupProto) {
+            if (wifi.supportedProtocols) {
+                rowSupProto.style.display = 'flex';
+                setVal('valWifiSupportedProtocols', wifi.supportedProtocols);
+            } else {
+                rowSupProto.style.display = 'none';
+            }
+        }
+        const rowSupBands = document.getElementById('rowWifiSupportedBands');
+        if (rowSupBands) {
+            if (wifi.supportedBandwidths) {
+                rowSupBands.style.display = 'flex';
+                setVal('valWifiSupportedBands', wifi.supportedBandwidths);
+            } else {
+                rowSupBands.style.display = 'none';
+            }
+        }
     }
 
     const container = document.getElementById('networkAdaptersList');
@@ -1003,12 +1202,23 @@ function renderNetwork(interfaces, wifi) {
     interfaces.forEach(nic => {
         const div = document.createElement('div');
         div.className = 'card';
+        const isConn = nic.connected !== false;
+        const badgeText = isConn ? (nic.dhcpEnabled ? 'Connected • DHCP' : 'Connected • Static') : 'Disconnected';
+        const ctrlSpeedRow = nic.controllerMaxSpeed
+            ? `<div class="spec-row"><span class="spec-label">Controller Max Speed</span><span class="spec-val" style="color: var(--accent-emerald); font-weight: 600;">${nic.controllerMaxSpeed}</span></div>`
+            : '';
+        const linkSpeedRow = nic.currentLinkSpeed
+            ? `<div class="spec-row"><span class="spec-label">Current Link Speed</span><span class="spec-val" style="color: var(--accent-cyan); font-weight: 600;">${nic.currentLinkSpeed}</span></div>`
+            : '';
+
         div.innerHTML = `
             <div class="card-header">
                 <span class="card-title">📶 ${nic.description}</span>
-                <span class="card-badge">${nic.dhcpEnabled ? 'DHCP' : 'Static'}</span>
+                <span class="card-badge">${badgeText}</span>
             </div>
             <div class="spec-list">
+                ${ctrlSpeedRow}
+                ${linkSpeedRow}
                 <div class="spec-row">
                     <span class="spec-label">IPv4 Address</span>
                     <span class="spec-val" style="color: var(--accent-cyan); font-weight: 700;">${nic.ipv4}</span>
@@ -1027,7 +1237,7 @@ function renderNetwork(interfaces, wifi) {
                 </div>
                 <div class="spec-row">
                     <span class="spec-label">DNS Servers</span>
-                    <span class="spec-val">${nic.dnsServers.join(', ') || 'N/A'}</span>
+                    <span class="spec-val">${(nic.dnsServers || []).join(', ') || 'N/A'}</span>
                 </div>
             </div>
         `;
@@ -1122,7 +1332,7 @@ function renderPeripherals(p) {
     setVal('valBatDesignVoltage', bat.designVoltage);
 
     setVal('valBatCycleCount', bat.cycleCount !== null && bat.cycleCount !== undefined ? `${bat.cycleCount} Cycles` : 'N/A');
-    setVal('valBatTemp', bat.temperature || 'Ambient (29 °C)');
+    setVal('valBatTemp', bat.temperature);
     setVal('valBatManufactureDate', bat.manufactureDate);
     setVal('valBatFirstUseDate', bat.firstUseDate);
     setVal('valBatStatusDesc', `${bat.status || 'Active'} (${bat.powerPlugged ? 'AC Connected' : 'Battery Power'})`);
@@ -1156,6 +1366,96 @@ function renderPeripherals(p) {
                     ? 'Smart Charging and hardware battery conservation thresholds are supported on this machine.'
                     : 'Smart Charging or hardware battery conservation threshold is not supported on this device.');
             }
+        }
+    }
+
+    // Bluetooth Radio & Specifications
+    const btContainer = document.getElementById('btAdaptersContainer');
+    const btVerBadge = document.getElementById('badgeBluetoothVersion');
+    const btStateBadge = document.getElementById('badgeBluetoothState');
+    const btData = p.bluetooth || {};
+    const btAdapters = btData.adapters || [];
+
+    if (btAdapters.length > 0) {
+        const primaryBt = btAdapters[0];
+        if (btVerBadge) btVerBadge.textContent = primaryBt.bluetoothVersion || 'Bluetooth';
+        if (btStateBadge) {
+            const st = primaryBt.radioState || 'OK';
+            btStateBadge.textContent = `Radio: ${st}`;
+            const isOn = ['on', 'ok'].includes(st.toLowerCase());
+            btStateBadge.style.background = isOn ? 'rgba(5, 150, 105, 0.1)' : 'rgba(245, 158, 11, 0.1)';
+            btStateBadge.style.color = isOn ? 'var(--accent-emerald)' : 'var(--accent-amber)';
+        }
+        if (btContainer) {
+            btContainer.innerHTML = '';
+            btAdapters.forEach((bt, idx) => {
+                const wrap = document.createElement('div');
+                if (idx > 0) {
+                    wrap.style.marginTop = '16px';
+                    wrap.style.paddingTop = '16px';
+                    wrap.style.borderTop = '1px solid var(--border-subtle)';
+                }
+                const featChips = (bt.features || []).map(f => `<span class="bt-feature-chip">${f}</span>`).join('');
+                const profChips = (bt.profiles || []).map(pr => `<span class="bt-feature-chip bt-profile-chip">${pr}</span>`).join('');
+                wrap.innerHTML = `
+                    <div class="spec-list">
+                        <div class="spec-row">
+                            <span class="spec-label">Bluetooth Controller</span>
+                            <span class="spec-val" style="font-weight: 700;">${bt.name || 'Bluetooth Adapter'}</span>
+                        </div>
+                        <div class="spec-row">
+                            <span class="spec-label">Bluetooth Standard Version</span>
+                            <span class="spec-val" style="color: var(--accent-cyan); font-weight: 700;">${bt.bluetoothVersion || 'N/A'}</span>
+                        </div>
+                        <div class="spec-row">
+                            <span class="spec-label">Manufacturer / Radio Vendor</span>
+                            <span class="spec-val">${bt.manufacturer || 'Unknown'}</span>
+                        </div>
+                        <div class="spec-row">
+                            <span class="spec-label">LMP Version / Subversion</span>
+                            <span class="spec-val" style="font-family: var(--font-mono);">LMP ${bt.lmpVersion || 'N/A'}</span>
+                        </div>
+                        <div class="spec-row">
+                            <span class="spec-label">HCI Version / Revision</span>
+                            <span class="spec-val" style="font-family: var(--font-mono);">HCI ${bt.hciVersion || 'N/A'}</span>
+                        </div>
+                        <div class="spec-row">
+                            <span class="spec-label">Radio MAC Address</span>
+                            <span class="spec-val"><code>${bt.macAddress || 'N/A'}</code></span>
+                        </div>
+                        <div class="spec-row">
+                            <span class="spec-label">Driver Version</span>
+                            <span class="spec-val">${bt.driverVersion || 'N/A'}${bt.driverProvider && bt.driverProvider !== 'N/A' ? ` (${bt.driverProvider})` : ''}</span>
+                        </div>
+                        ${bt.maxAdPayloadBytes ? `
+                        <div class="spec-row">
+                            <span class="spec-label">Max Extended Ad Payload</span>
+                            <span class="spec-val">${bt.maxAdPayloadBytes} bytes</span>
+                        </div>` : ''}
+                    </div>
+                    ${featChips ? `
+                    <div class="bt-section-block">
+                        <div class="bt-section-title">Supported Bluetooth Capabilities & Features</div>
+                        <div class="bt-feature-chips">${featChips}</div>
+                    </div>` : ''}
+                    ${profChips ? `
+                    <div class="bt-section-block">
+                        <div class="bt-section-title">Active Windows Profiles & Services</div>
+                        <div class="bt-feature-chips">${profChips}</div>
+                    </div>` : ''}
+                `;
+                btContainer.appendChild(wrap);
+            });
+        }
+    } else {
+        if (btVerBadge) btVerBadge.textContent = 'Not Detected';
+        if (btStateBadge) {
+            btStateBadge.textContent = 'Unavailable';
+            btStateBadge.style.background = 'rgba(100, 116, 139, 0.1)';
+            btStateBadge.style.color = 'var(--text-muted)';
+        }
+        if (btContainer) {
+            btContainer.innerHTML = '<div style="font-size: 13px; color: var(--text-muted); padding: 8px 0;">No Bluetooth radio adapter detected on this system.</div>';
         }
     }
 
@@ -1220,6 +1520,15 @@ function handleLiveMetrics(metrics) {
 
         const badgeGpu = document.getElementById('badgeGpuLive');
         if (badgeGpu) badgeGpu.textContent = `Load: ${metrics.gpu.load}%`;
+
+        const luidMap = metrics.gpu.loadsByLuid || {};
+        (systemData?.graphics?.gpus || []).forEach((gpu, idx) => {
+            const gpuIdx = (gpu.gpuIndex !== undefined && gpu.gpuIndex !== null) ? gpu.gpuIndex : idx;
+            const el = document.getElementById(`gpuLoadVal-${gpuIdx}`);
+            if (el && gpu.luid && luidMap[gpu.luid] !== undefined) {
+                el.textContent = `${luidMap[gpu.luid]}%`;
+            }
+        });
     }
 
     // Memory Live update (0.5s)
