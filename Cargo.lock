@@ -2134,7 +2134,7 @@ dependencies = [
 
 [[package]]
 name = "system_details"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "base64 0.22.1",
  "flate2",

@@ -430,29 +430,42 @@ pub fn generate_html_report(data: &Value) -> String {
         } else {
             "<span class=\"badge badge-accent\">Standard ACPI</span>".to_string()
         };
+        let cycle_display = {
+            let disp = str_field(bat, "cycleCountDisplay", "");
+            if !disp.is_empty() {
+                disp.to_string()
+            } else {
+                val_str(bat, "cycleCount", "N/A")
+            }
+        };
         format!(
             "<div class=\"metrics-row\" style=\"margin-bottom: 12px;\">
                 <div class=\"metric-box\"><div class=\"metric-label\">State of Charge</div><div class=\"metric-val\" style=\"color: #10b981;\">{}%</div></div>
                 <div class=\"metric-box\"><div class=\"metric-label\">Health Percentage</div><div class=\"metric-val\" style=\"color: #38bdf8;\">{}%</div></div>
-                <div class=\"metric-box\"><div class=\"metric-label\">Cycle Count</div><div class=\"metric-val\">{}</div></div>
+                <div class=\"metric-box\"><div class=\"metric-label\">Cycle Count</div><div class=\"metric-val\" style=\"font-size: 1.05rem;\">{}</div></div>
             </div>
             <div class=\"spec-grid\">
                 <div class=\"spec-row\"><span class=\"label\">Operational Status</span><span class=\"val\">{} ({})</span></div>
+                <div class=\"spec-row\"><span class=\"label\">Power Rate (Charge/Drain)</span><span class=\"val\">{}</span></div>
                 <div class=\"spec-row\"><span class=\"label\">Design Capacity</span><span class=\"val\">{}</span></div>
                 <div class=\"spec-row\"><span class=\"label\">Full Charge Capacity</span><span class=\"val\">{}</span></div>
                 <div class=\"spec-row\"><span class=\"label\">Remaining Capacity</span><span class=\"val\">{}</span></div>
                 <div class=\"spec-row\"><span class=\"label\">Battery Health Assessment</span><span class=\"val\"><strong>{}</strong></span></div>
                 <div class=\"spec-row\"><span class=\"label\">Manufacturer / Device</span><span class=\"val\">{} ({})</span></div>
                 <div class=\"spec-row\"><span class=\"label\">Battery Serial Number</span><span class=\"val\"><code>{}</code></span></div>
-                <div class=\"spec-row\"><span class=\"label\">Chemistry / Voltage</span><span class=\"val\">{} • {}</span></div>
+                <div class=\"spec-row\"><span class=\"label\">Chemistry / Voltage</span><span class=\"val\">{} • {} (Design: {})</span></div>
+                <div class=\"spec-row\"><span class=\"label\">Battery Temperature</span><span class=\"val\">{}</span></div>
+                <div class=\"spec-row\"><span class=\"label\">OS Active Runtime Est.</span><span class=\"val\">{}</span></div>
+                <div class=\"spec-row\"><span class=\"label\">Total Energy Discharged</span><span class=\"val\">{}</span></div>
                 <div class=\"spec-row\"><span class=\"label\">Manufacture Date / First Use</span><span class=\"val\">{} / {}</span></div>
                 <div class=\"spec-row\"><span class=\"label\">Smart Charging / Threshold</span><span class=\"val\">{}</span></div>
             </div>",
             val_str(bat, "percent", "0"),
             val_str(bat, "healthPercent", "100"),
-            escape_html(&val_str(bat, "cycleCount", "N/A")),
+            escape_html(&cycle_display),
             escape_html(str_field(bat, "status", "Active")),
             if bool_field(bat, "powerPlugged") { "AC Connected" } else { "Battery" },
+            escape_html(str_field(bat, "powerRateFormatted", "N/A")),
             escape_html(str_field(bat, "designCapacity", "N/A")),
             escape_html(str_field(bat, "fullChargeCapacity", "N/A")),
             escape_html(str_field(bat, "remainingCapacity", "N/A")),
@@ -462,6 +475,10 @@ pub fn generate_html_report(data: &Value) -> String {
             escape_html(str_field(bat, "serialNumber", "N/A")),
             escape_html(str_field(bat, "chemistry", "Li-ion")),
             escape_html(str_field(bat, "voltage", "N/A")),
+            escape_html(str_field(bat, "designVoltage", "N/A")),
+            escape_html(str_field(bat, "temperature", "N/A")),
+            escape_html(str_field(bat, "activeRuntimeEstimate", "N/A")),
+            escape_html(str_field(bat, "totalEnergyDischargedFormatted", "N/A")),
             escape_html(str_field(bat, "manufactureDate", "N/A")),
             escape_html(str_field(bat, "firstUseDate", "N/A")),
             cm_html
@@ -1138,15 +1155,26 @@ pub fn generate_text_report(data: &Value) -> String {
         lines.push(format!("Serial Number:     {}", str_field(bat, "serialNumber", "N/A")));
         lines.push(format!("Unique ID:         {}", str_field(bat, "uniqueId", "N/A")));
         lines.push(format!("Chemistry:         {}", str_field(bat, "chemistry", "N/A")));
-        lines.push(format!("Cycle Count:       {}", val_str(bat, "cycleCount", "N/A")));
+        let cyc_txt = {
+            let disp = str_field(bat, "cycleCountDisplay", "");
+            if !disp.is_empty() {
+                disp.to_string()
+            } else {
+                val_str(bat, "cycleCount", "N/A")
+            }
+        };
+        lines.push(format!("Cycle Count:       {}", cyc_txt));
         lines.push(format!("Design Capacity:   {}", str_field(bat, "designCapacity", "N/A")));
         lines.push(format!("Full Charge Cap:   {}", str_field(bat, "fullChargeCapacity", "N/A")));
         lines.push(format!("Remaining Cap:     {}", str_field(bat, "remainingCapacity", "N/A")));
         lines.push(format!("Terminal Voltage:  {} (Design: {})", str_field(bat, "voltage", "N/A"), str_field(bat, "designVoltage", "N/A")));
+        lines.push(format!("Power Rate:        {}", str_field(bat, "powerRateFormatted", "N/A")));
         lines.push(format!("Temperature:       {}", str_field(bat, "temperature", "N/A")));
         lines.push(format!("Manufacture Date:  {}", str_field(bat, "manufactureDate", "N/A")));
         lines.push(format!("First Use Date:    {}", str_field(bat, "firstUseDate", "N/A")));
         lines.push(format!("Estimated Runtime: {}", str_field(bat, "estimatedRuntime", "N/A")));
+        lines.push(format!("OS Active Runtime: {}", str_field(bat, "activeRuntimeEstimate", "N/A")));
+        lines.push(format!("Energy Discharged: {}", str_field(bat, "totalEnergyDischargedFormatted", "N/A")));
         if let Some(cm) = bat.get("conservationMode").filter(|v| v.is_object()) {
             let det = str_field(cm, "detectedMethod", "");
             let det_part = if det.is_empty() { String::new() } else { format!(" ({})", det) };

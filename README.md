@@ -58,9 +58,9 @@ Running the build script produces three distribution targets inside `output/` us
 
 1. **Unpacked Folder (`output/SystemDetails.exe`)**
    - Standalone runtime directory containing `SystemDetails.exe`, `WebView2Loader.dll`, `src/`, `backend/`, and `python/`.
-2. **Windows Installer (`output/SystemDetails_Setup_v1.1.1.exe`)**
-   - NSIS installer with Start Menu and Desktop shortcuts, Apps & Features registration, and uninstaller.
-3. **Portable Single Executable (`output/SystemDetails_Portable_v1.1.1.exe`)**
+2. **Windows Installer (`output/SystemDetails_Setup_v1.1.2.exe`)**
+   - NSIS installer with Start Menu and Desktop shortcuts, Apps & Features registration, automatic overwrite upgrades for previous versions, and uninstaller.
+3. **Portable Single Executable (`output/SystemDetails_Portable_v1.1.2.exe`)**
    - Self-extracting portable launcher that unpacks runtime files to a temporary directory on startup and cleans up on exit.
 
 ---
@@ -79,7 +79,7 @@ Running the build script produces three distribution targets inside `output/` us
   cargo run --release
   ```
 
-### Build All Packages (`v1.1.1`)
+### Build All Packages (`v1.1.2`)
 ```powershell
 powershell -ExecutionPolicy Bypass -File ".\build_app.ps1"
 ```

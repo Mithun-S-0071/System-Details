@@ -19,8 +19,13 @@ if (Test-Path $nsisDir) { $env:Path = "$nsisDir;$env:Path" }
 $progNsis = "C:\Program Files (x86)\NSIS"
 if (Test-Path $progNsis) { $env:Path = "$progNsis;$env:Path" }
 
+$appVersion = "1.1.2"
+if ((Get-Content ".\Cargo.toml" -Raw) -match 'version\s*=\s*"([^"]+)"') {
+    $appVersion = $Matches[1]
+}
+
 Write-Host "=========================================================="
-Write-Host " Building SystemDetails (Unpacked, Portable & Installer)  "
+Write-Host " Building SystemDetails v$appVersion (Unpacked, Portable & Setup)"
 Write-Host " Output Directory: .\output\                              "
 Write-Host "=========================================================="
 
@@ -79,7 +84,7 @@ if ((Test-Path ".\sign_binaries.ps1") -and (Test-Path ".\certs\Mithun-S-0071.pfx
     powershell -ExecutionPolicy Bypass -File ".\sign_binaries.ps1" -FilePath $outExe
 }
 
-# 5. Build Portable Single Executable (SystemDetails_Portable_v1.1.1.exe)
+# 5. Build Portable Single Executable (SystemDetails_Portable_v$appVersion.exe)
 Write-Host "Packing portable payload archive (.\target\portable_payload.tar.gz)..."
 $pyScript = @"
 import os, tarfile
@@ -98,32 +103,32 @@ if ($LASTEXITCODE -ne 0) {
     throw "Failed to create portable payload archive"
 }
 
-Write-Host "Compiling Portable Single Executable (SystemDetails_Portable_v1.1.1.exe)..."
+Write-Host "Compiling Portable Single Executable (SystemDetails_Portable_v$appVersion.exe)..."
 cargo build --release --bin SystemDetails_Portable --features portable
 if ($LASTEXITCODE -ne 0) {
     throw "Cargo portable build failed with exit code $LASTEXITCODE"
 }
 
-$portableOut = ".\output\SystemDetails_Portable_v1.1.1.exe"
+$portableOut = ".\output\SystemDetails_Portable_v$appVersion.exe"
 Copy-Item -Path ".\target\release\SystemDetails_Portable.exe" -Destination $portableOut -Force
 if ((Test-Path ".\sign_binaries.ps1") -and (Test-Path ".\certs\Mithun-S-0071.pfx")) {
     Write-Host "Applying Authenticode Signature to $portableOut..."
     powershell -ExecutionPolicy Bypass -File ".\sign_binaries.ps1" -FilePath $portableOut
 }
 
-# 6. Build Windows Installer via NSIS (SystemDetails_Setup_v1.1.1.exe)
+# 6. Build Windows Installer via NSIS (SystemDetails_Setup_v$appVersion.exe)
 $makensis = Get-Command makensis.exe -ErrorAction SilentlyContinue
 if (!$makensis) {
     throw "makensis.exe not found in PATH or $nsisDir"
 }
 
-Write-Host "Building Windows Installer via NSIS (SystemDetails_Setup_v1.1.1.exe)..."
-& $makensis.Source /V2 ".\installer.nsi"
+Write-Host "Building Windows Installer via NSIS (SystemDetails_Setup_v$appVersion.exe)..."
+& $makensis.Source /V2 "/DAPP_VERSION_SHORT=$appVersion" "/DAPP_VERSION=$($appVersion).0" ".\installer.nsi"
 if ($LASTEXITCODE -ne 0) {
     throw "NSIS installer build failed with exit code $LASTEXITCODE"
 }
 
-$setupOut = ".\output\SystemDetails_Setup_v1.1.1.exe"
+$setupOut = ".\output\SystemDetails_Setup_v$appVersion.exe"
 if ((Test-Path ".\sign_binaries.ps1") -and (Test-Path ".\certs\Mithun-S-0071.pfx")) {
     Write-Host "Applying Authenticode Signature to $setupOut..."
     powershell -ExecutionPolicy Bypass -File ".\sign_binaries.ps1" -FilePath $setupOut

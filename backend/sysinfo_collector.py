@@ -47,8 +47,12 @@ SMART_RCV_DRIVE_DATA = 0x0007c088
 # Storage Property Enums
 StorageDeviceProperty = 0
 StorageDeviceSeekPenaltyProperty = 7
-StorageDeviceProtocolSpecificProperty = 49
+StorageAdapterProtocolSpecificProperty = 49
+StorageDeviceProtocolSpecificProperty = 50
 PropertyStandardQuery = 0
+ProtocolTypeNvme = 3
+NVMeDataTypeLogPage = 2
+NVME_LOG_PAGE_HEALTH_INFO = 0x02
 
 BUS_TYPES = {
     0: "Unknown", 1: "SCSI", 2: "ATAPI", 3: "ATA", 4: "1394 (FireWire)", 5: "SSA",
@@ -1907,7 +1911,7 @@ class HardwareCollector:
                     if not detected_media and ioctl_media in ("SSD", "HDD"):
                         detected_media = ioctl_media
                     if not detected_media:
-                        if any(k in model.upper() for k in ("SSD", "NVME", "SOLID STATE")):
+                        if any(k in (model + " " + pnp_id).upper() for k in ("SSD", "NVME", "SOLID STATE")):
                             detected_media = "SSD"
                         else:
                             detected_media = "HDD"
@@ -1919,8 +1923,11 @@ class HardwareCollector:
                         detected_bus = msft_info["busType"]
                     else:
                         detected_bus = interface or "Internal"
-                    if "NVME" in model.upper():
-                        detected_bus = "NVMe"
+                    if "USB" not in (detected_bus or "").upper():
+                        if (msft_info and msft_info.get("busType") == "NVMe") or "NVME" in model.upper() or "VEN_NVME" in pnp_id.upper() or pnp_id.upper().startswith("NVME\\"):
+                            detected_bus = "NVMe"
+                    if detected_bus == "NVMe":
+                        detected_media = "SSD"
 
                     ata_info = self._get_ata_identify_info(p_idx) if any(k in (detected_bus or "").upper() for k in ("SATA", "ATA", "RAID", "IDE", "SCSI", "USB")) else {}
                     linked_speed = self._get_drive_link_speed(p_idx, detected_bus, pnp_id, model, ata_info=ata_info)
@@ -2387,15 +2394,26 @@ class HardwareCollector:
             key_speed = DEVPROPKEY(pci_guid, 9)   # DEVPKEY_PciDevice_CurrentLinkSpeed
             key_width = DEVPROPKEY(pci_guid, 10)  # DEVPKEY_PciDevice_CurrentLinkWidth
 
-            def read_u32(prop_key):
+            def read_u32(node_inst, prop_key):
                 prop_type = wintypes.ULONG()
                 val = wintypes.ULONG()
                 sz = wintypes.ULONG(4)
-                rc = cfgmgr.CM_Get_DevNode_PropertyW(parent_inst, ctypes.byref(prop_key), ctypes.byref(prop_type), ctypes.byref(val), ctypes.byref(sz), 0)
+                rc = cfgmgr.CM_Get_DevNode_PropertyW(node_inst, ctypes.byref(prop_key), ctypes.byref(prop_type), ctypes.byref(val), ctypes.byref(sz), 0)
                 return val.value if rc == 0 else None
 
-            spd = read_u32(key_speed)
-            wid = read_u32(key_width)
+            spd = None
+            wid = None
+            cur_inst = parent_inst
+            for _ in range(3):
+                spd = read_u32(cur_inst, key_speed)
+                wid = read_u32(cur_inst, key_width)
+                if spd and 1 <= spd <= 6:
+                    break
+                next_inst = wintypes.DWORD()
+                if cfgmgr.CM_Get_Parent(ctypes.byref(next_inst), cur_inst, 0) != 0:
+                    break
+                cur_inst = next_inst
+
             if spd and 1 <= spd <= 6:
                 gen_gbps = {1: 2.5, 2: 5.0, 3: 8.0, 4: 16.0, 5: 32.0, 6: 64.0}.get(spd)
                 if wid and 1 <= wid <= 16:
@@ -2424,48 +2442,35 @@ class HardwareCollector:
             "powerCycles": None
         }
 
-        drive_paths = [f"\\\\.\\PhysicalDrive{drive_index}"]
-        try:
-            storage_wmi = wmi.WMI(namespace="microsoft/windows/storage")
-            for d in storage_wmi.MSFT_Disk():
-                if int(getattr(d, "Number", -1)) == drive_index:
-                    p = getattr(d, "Path", None)
-                    if p and p not in drive_paths:
-                        drive_paths.append(p)
-                    break
-        except Exception:
-            pass
-
-        IOCTL_STORAGE_QUERY_PROPERTY = 0x002D1400
-
-        for drive_path in drive_paths:
+        def try_nvme_path(drive_path):
+            nonlocal drive_temp
             h = -1
-            # Try elevated write/read, then read, then 0 access
-            for acc in [GENERIC_READ | GENERIC_WRITE, GENERIC_READ, 0]:
+            # Try 0 (metadata query, works without admin on stornvme), then read/write
+            for acc in [0, GENERIC_READ | GENERIC_WRITE, GENERIC_READ]:
                 h = CreateFile(drive_path, acc, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, 0, None)
                 if h != -1 and h != 0xFFFFFFFFFFFFFFFF and h != 0xFFFFFFFF:
                     break
 
             if h == -1 or h == 0xFFFFFFFFFFFFFFFF or h == 0xFFFFFFFF:
-                continue
+                return False
 
             try:
                 # Test both 50 (StorageDeviceProtocolSpecificProperty) and 49 (StorageAdapterProtocolSpecificProperty)
-                for prop_id in [50, 49]:
-                    for sub_val in [0, 0xFFFFFFFF]:
+                for prop_id in [StorageDeviceProtocolSpecificProperty, StorageAdapterProtocolSpecificProperty]:
+                    for sub_val in [0xFFFFFFFF, 0, 1]:
                         # STORAGE_PROPERTY_QUERY (PropertyId at 0..3, QueryType at 4..7)
                         # STORAGE_PROTOCOL_SPECIFIC_DATA begins at offset 8 (40 bytes)
                         # Data buffer begins at offset 48 (512 bytes)
                         buf_size = 8 + 40 + 512
                         query_buf = bytearray(buf_size)
-                        struct.pack_into("<II", query_buf, 0, prop_id, 0)
+                        struct.pack_into("<II", query_buf, 0, prop_id, PropertyStandardQuery)
                         struct.pack_into("<IIIIIIIIII", query_buf, 8,
-                                         17,          # ProtocolTypeNvme
-                                         2,           # NVMeDataTypeLogPage
-                                         2,           # NVME_LOG_PAGE_HEALTH_INFO (0x02)
-                                         sub_val,     # ProtocolDataRequestSubValue
-                                         40,          # ProtocolDataOffset = sizeof(STORAGE_PROTOCOL_SPECIFIC_DATA)
-                                         512,         # ProtocolDataLength
+                                         ProtocolTypeNvme,          # 3 = ProtocolTypeNvme (NOT 17 BusTypeNvme)
+                                         NVMeDataTypeLogPage,       # 2 = NVMeDataTypeLogPage
+                                         NVME_LOG_PAGE_HEALTH_INFO, # 2 = Health Info Log Page (0x02)
+                                         sub_val,                   # ProtocolDataRequestSubValue
+                                         40,                        # ProtocolDataOffset = sizeof(STORAGE_PROTOCOL_SPECIFIC_DATA)
+                                         512,                       # ProtocolDataLength
                                          0, 0, 0, 0)
 
                         c_buf = (ctypes.c_byte * len(query_buf)).from_buffer(query_buf)
@@ -2488,24 +2493,29 @@ class HardwareCollector:
                                 log_start = 48
 
                             log_bytes = resp[log_start : log_start + 512]
-                            if len(log_bytes) >= 64:
+                            if len(log_bytes) >= 64 and any(log_bytes[:176]):
                                 crit_warn = log_bytes[0]
                                 temp_k = struct.unpack_from("<H", log_bytes, 1)[0]
                                 if 200 <= temp_k <= 450:
                                     drive_temp = temp_k - 273
+                                elif len(log_bytes) >= 216:
+                                    for s_idx in range(8):
+                                        s_k = struct.unpack_from("<H", log_bytes, 200 + s_idx * 2)[0]
+                                        if 200 <= s_k <= 450:
+                                            drive_temp = s_k - 273
+                                            break
                                 avail_spare = log_bytes[3]
                                 spare_thresh = log_bytes[4]
                                 pct_used = log_bytes[5]
                                 data_units_read = int.from_bytes(log_bytes[32:48], 'little')
                                 data_units_written = int.from_bytes(log_bytes[48:64], 'little')
-                                controller_busy_time = int.from_bytes(log_bytes[96:112], 'little') if len(log_bytes) >= 112 else 0
                                 cycles = int.from_bytes(log_bytes[112:128], 'little') if len(log_bytes) >= 128 else 0
                                 poh = int.from_bytes(log_bytes[128:144], 'little') if len(log_bytes) >= 144 else 0
                                 unsafe_shutdowns = int.from_bytes(log_bytes[144:160], 'little') if len(log_bytes) >= 160 else 0
                                 media_errs = int.from_bytes(log_bytes[160:176], 'little') if len(log_bytes) >= 176 else 0
 
-                                tbw = (data_units_written * 1000 * 512) / (1024.0 ** 4) if data_units_written > 0 else 0
-                                tbr = (data_units_read * 1000 * 512) / (1024.0 ** 4) if data_units_read > 0 else 0
+                                tbw = (data_units_written * 1000 * 512) / (1024.0 ** 4) if data_units_written > 0 else 0.0
+                                tbr = (data_units_read * 1000 * 512) / (1024.0 ** 4) if data_units_read > 0 else 0.0
 
                                 metrics["healthPercent"] = max(0, 100 - pct_used)
                                 metrics["wearPercent"] = pct_used
@@ -2539,18 +2549,16 @@ class HardwareCollector:
                                     "current": pct_used, "worst": 100, "threshold": 0,
                                     "raw": pct_used, "status": "OK", "critical": False
                                 })
-                                if poh > 0:
-                                    attributes.append({
-                                        "id": 0x09, "idHex": "0x09", "name": "Power-On Hours",
-                                        "current": 100, "worst": 100, "threshold": 0,
-                                        "raw": poh, "status": "OK", "critical": False
-                                    })
-                                if cycles > 0:
-                                    attributes.append({
-                                        "id": 0x0C, "idHex": "0x0C", "name": "Power Cycle Count",
-                                        "current": 100, "worst": 100, "threshold": 0,
-                                        "raw": cycles, "status": "OK", "critical": False
-                                    })
+                                attributes.append({
+                                    "id": 0x09, "idHex": "0x09", "name": "Power-On Hours",
+                                    "current": 100, "worst": 100, "threshold": 0,
+                                    "raw": poh, "status": "OK", "critical": False
+                                })
+                                attributes.append({
+                                    "id": 0x0C, "idHex": "0x0C", "name": "Power Cycle Count",
+                                    "current": 100, "worst": 100, "threshold": 0,
+                                    "raw": cycles, "status": "OK", "critical": False
+                                })
                                 if unsafe_shutdowns > 0:
                                     attributes.append({
                                         "id": 0xC0, "idHex": "0xC0", "name": "Unsafe Shutdowns",
@@ -2575,16 +2583,24 @@ class HardwareCollector:
                                         "current": 50, "worst": 50, "threshold": 0,
                                         "raw": media_errs, "status": "Warning", "critical": True
                                     })
-                                break
-                    if attributes:
-                        break
+                                return True
             except Exception:
                 pass
             finally:
                 CloseHandle(h)
+            return False
 
-            if attributes:
-                break
+        if not try_nvme_path(f"\\\\.\\PhysicalDrive{drive_index}"):
+            try:
+                storage_wmi = wmi.WMI(namespace="microsoft/windows/storage")
+                for d in storage_wmi.MSFT_Disk():
+                    if int(getattr(d, "Number", -1)) == drive_index:
+                        p = getattr(d, "Path", None)
+                        if p and try_nvme_path(p):
+                            break
+                        break
+            except Exception:
+                pass
 
         return attributes, drive_temp, metrics
 
@@ -2647,7 +2663,7 @@ class HardwareCollector:
     def _extract_smart_ioctl(self, drive_index, pnp_device_id="", bus_type=""):
         """Attempts to read low-level SMART attributes via NVMe IOCTL, ATA IOCTL_STORAGE_PREDICT_FAIL, SAT Pass-Through, and WMI."""
         # 1. First attempt NVMe SMART query (Direct NVMe hardware controller log page 0x02)
-        if "NVME" in (bus_type or "").upper() or not bus_type:
+        if "NVME" in (bus_type or "").upper() or "NVME" in (pnp_device_id or "").upper() or not bus_type:
             nvme_attrs, nvme_temp, nvme_metrics = self._extract_nvme_smart_ioctl(drive_index)
             if nvme_attrs:
                 return nvme_attrs, nvme_temp, nvme_metrics
@@ -4209,8 +4225,217 @@ class HardwareCollector:
         data["battery"] = self.get_battery_details()
         return data
 
+    @staticmethod
+    def _normalize_battery_chemistry(raw_chem):
+        """Maps raw ACPI / WMI / powercfg battery chemistry strings or codes to readable names."""
+        if raw_chem is None:
+            return None
+        if isinstance(raw_chem, int):
+            chem_map = {
+                3: "Lead Acid (PbAc)",
+                4: "Nickel-Cadmium (NiCd)",
+                5: "Nickel-Metal Hydride (NiMH)",
+                6: "Lithium-Ion (Li-Ion)",
+                7: "Zinc-Air",
+                8: "Lithium Polymer (LiP)"
+            }
+            return chem_map.get(raw_chem)
+        s = str(raw_chem).strip()
+        if not s:
+            return None
+        su = s.upper()
+        if su in ("LION", "LI-ION", "LIION", "LITHIUM-ION", "LITHIUM ION"):
+            return "Lithium-Ion (Li-Ion)"
+        if su in ("LIP", "LI-P", "LIPO", "LI-POLY", "LITHIUM POLYMER"):
+            return "Lithium Polymer (LiP)"
+        if su in ("NIMH", "NI-MH"):
+            return "Nickel-Metal Hydride (NiMH)"
+        if su in ("NICD", "NI-CD"):
+            return "Nickel-Cadmium (NiCd)"
+        if su in ("PBAC", "PB-AC"):
+            return "Lead Acid (PbAc)"
+        return s
+
+    @staticmethod
+    def _parse_iso_duration(iso_str):
+        """Converts ISO-8601 durations like 'PT5H50M39S' or 'P1DT2H3M' into '5h 50m'."""
+        if not iso_str:
+            return None
+        m = re.match(r"^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$", str(iso_str).strip(), re.I)
+        if not m:
+            return None
+        days = int(m.group(1) or 0)
+        hours = int(m.group(2) or 0)
+        mins = int(m.group(3) or 0)
+        secs = int(m.group(4) or 0)
+        total_hours = days * 24 + hours
+        if total_hours > 0:
+            return f"{total_hours}h {mins}m" if mins > 0 else f"{total_hours}h"
+        if mins > 0:
+            return f"{mins}m {secs}s" if secs > 0 else f"{mins}m"
+        if secs > 0:
+            return f"{secs}s"
+        return None
+
+    def _query_battery_ioctl(self, include_static=True):
+        """Queries Windows ACPI battery device directly via SetupAPI and IOCTL_BATTERY_QUERY_*."""
+        info = {}
+        try:
+            class SP_DEVICE_INTERFACE_DATA(ctypes.Structure):
+                _fields_ = [
+                    ("cbSize", wintypes.DWORD),
+                    ("InterfaceClassGuid", GUID),
+                    ("Flags", wintypes.DWORD),
+                    ("Reserved", ctypes.c_void_p),
+                ]
+
+            setupapi = ctypes.windll.setupapi
+            setupapi.SetupDiGetClassDevsW.restype = ctypes.c_void_p
+            setupapi.SetupDiEnumDeviceInterfaces.argtypes = [
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p
+            ]
+            setupapi.SetupDiGetDeviceInterfaceDetailW.argtypes = [
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p
+            ]
+            setupapi.SetupDiDestroyDeviceInfoList.argtypes = [ctypes.c_void_p]
+
+            guid_bat = GUID(
+                0x72631E54, 0x78A4, 0x11D0,
+                (ctypes.c_byte * 8)(*[ctypes.c_byte(b).value for b in (0xBC, 0xF7, 0x00, 0xAA, 0x00, 0xB7, 0xB3, 0x2A)])
+            )
+            hdev = setupapi.SetupDiGetClassDevsW(ctypes.byref(guid_bat), None, None, 0x12)
+            if not hdev or hdev in (-1, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFF):
+                return info
+
+            try:
+                did = SP_DEVICE_INTERFACE_DATA()
+                did.cbSize = ctypes.sizeof(SP_DEVICE_INTERFACE_DATA)
+                if not setupapi.SetupDiEnumDeviceInterfaces(ctypes.c_void_p(hdev), None, ctypes.byref(guid_bat), 0, ctypes.byref(did)):
+                    return info
+
+                req = wintypes.DWORD(0)
+                setupapi.SetupDiGetDeviceInterfaceDetailW(ctypes.c_void_p(hdev), ctypes.byref(did), None, 0, ctypes.byref(req), None)
+                if req.value <= 4:
+                    return info
+                buf = ctypes.create_string_buffer(req.value)
+                cb_detail = 8 if ctypes.sizeof(ctypes.c_void_p) == 8 else 6
+                struct.pack_into("<I", buf, 0, cb_detail)
+                if not setupapi.SetupDiGetDeviceInterfaceDetailW(ctypes.c_void_p(hdev), ctypes.byref(did), buf, req.value, ctypes.byref(req), None):
+                    return info
+
+                dev_path = ctypes.wstring_at(ctypes.addressof(buf) + 4)
+                h = -1
+                for acc in (GENERIC_READ | GENERIC_WRITE, GENERIC_READ, 0):
+                    h = CreateFile(dev_path, acc, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, 0, None)
+                    if h not in (-1, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFF):
+                        break
+                if h in (-1, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFF):
+                    return info
+
+                try:
+                    IOCTL_BATTERY_QUERY_TAG = 0x294040
+                    IOCTL_BATTERY_QUERY_INFORMATION = 0x294044
+                    IOCTL_BATTERY_QUERY_STATUS = 0x29404C
+
+                    wait_ms = wintypes.ULONG(0)
+                    tag = wintypes.ULONG(0)
+                    ret = wintypes.DWORD(0)
+                    if not DeviceIoControl(h, IOCTL_BATTERY_QUERY_TAG, ctypes.byref(wait_ms), 4, ctypes.byref(tag), 4, ctypes.byref(ret), None) or tag.value == 0:
+                        return info
+
+                    info["present"] = True
+                    bws = struct.pack("<IIIII", tag.value, 0, 0, 0, 0)
+                    bs_buf = ctypes.create_string_buffer(16)
+                    if DeviceIoControl(h, IOCTL_BATTERY_QUERY_STATUS, bws, len(bws), bs_buf, 16, ctypes.byref(ret), None) and ret.value >= 16:
+                        pstate, cap_mwh, volt_mv, rate_mw = struct.unpack_from("<IIIi", bs_buf.raw)
+                        info["powerState"] = pstate
+                        if cap_mwh != 0xFFFFFFFF:
+                            info["remainingCapacityMWh"] = cap_mwh
+                        if 0 < volt_mv < 100000:
+                            info["voltageMV"] = volt_mv
+                        if rate_mw != -2147483648:
+                            info["rateMW"] = rate_mw
+
+                    if include_static:
+                        def query_info_level(level):
+                            q = struct.pack("<III", tag.value, level, 0)
+                            out_b = ctypes.create_string_buffer(256)
+                            r_b = wintypes.DWORD(0)
+                            if DeviceIoControl(h, IOCTL_BATTERY_QUERY_INFORMATION, q, len(q), out_b, 256, ctypes.byref(r_b), None):
+                                return out_b, r_b.value
+                            return None, 0
+
+                        out_b, r_sz = query_info_level(0)  # BatteryInformation
+                        if out_b and r_sz >= 36:
+                            caps, tech, _, _, _, chem_b, des_cap, full_cap, alert1, alert2, bias, cyc = struct.unpack_from("<IBBBB4sIIIIII", out_b.raw)
+                            info["technology"] = "Rechargeable" if tech == 1 else "Non-Rechargeable"
+                            chem_str = chem_b.decode("ascii", errors="ignore").strip("\x00 ")
+                            if chem_str:
+                                info["chemistry"] = self._normalize_battery_chemistry(chem_str)
+                            if 0 < des_cap < 0xFFFFFFFF:
+                                info["designCapacityMWh"] = des_cap
+                            if 0 < full_cap < 0xFFFFFFFF:
+                                info["fullChargeCapacityMWh"] = full_cap
+                            if 0 < alert1 < 0xFFFFFFFF:
+                                info["defaultAlert1MWh"] = alert1
+                            if 0 < alert2 < 0xFFFFFFFF:
+                                info["defaultAlert2MWh"] = alert2
+                            if cyc < 0xFFFFFFFF:
+                                info["cycleCount"] = cyc
+
+                        out_t, r_sz = query_info_level(2)  # BatteryTemperature (0.1 Kelvin)
+                        if out_t and r_sz >= 4:
+                            raw_t = struct.unpack_from("<I", out_t.raw)[0]
+                            if 2000 <= raw_t <= 4000:
+                                tc = round((raw_t / 10.0) - 273.15, 1)
+                                if 0.0 <= tc <= 95.0:
+                                    info["temperatureCelsius"] = tc
+
+                        out_e, r_sz = query_info_level(3)  # BatteryEstimatedTime (seconds)
+                        if out_e and r_sz >= 4:
+                            est_s = struct.unpack_from("<I", out_e.raw)[0]
+                            if 0 < est_s < 0xFFFFFFFF:
+                                info["estimatedSeconds"] = est_s
+
+                        out_dn, r_sz = query_info_level(4)  # BatteryDeviceName
+                        if out_dn and r_sz >= 2:
+                            s_dn = ctypes.wstring_at(out_dn).strip()
+                            if s_dn:
+                                info["deviceName"] = s_dn
+
+                        out_md, r_sz = query_info_level(5)  # BatteryManufactureDate
+                        if out_md and r_sz >= 4:
+                            d, m, y = struct.unpack_from("<BBH", out_md.raw)
+                            if 1990 <= y <= 2100 and 1 <= m <= 12 and 1 <= d <= 31:
+                                info["manufactureDate"] = f"{y:04d}-{m:02d}-{d:02d}"
+
+                        out_mn, r_sz = query_info_level(6)  # BatteryManufactureName
+                        if out_mn and r_sz >= 2:
+                            s_mn = ctypes.wstring_at(out_mn).strip()
+                            if s_mn:
+                                info["manufacturer"] = s_mn
+
+                        out_uid, r_sz = query_info_level(7)  # BatteryUniqueID
+                        if out_uid and r_sz >= 2:
+                            s_uid = ctypes.wstring_at(out_uid).strip()
+                            if s_uid:
+                                info["uniqueId"] = s_uid
+
+                        out_sn, r_sz = query_info_level(8)  # BatterySerialNumber
+                        if out_sn and r_sz >= 2:
+                            s_sn = ctypes.wstring_at(out_sn).strip()
+                            if s_sn:
+                                info["serialNumber"] = s_sn
+                finally:
+                    CloseHandle(h)
+            finally:
+                setupapi.SetupDiDestroyDeviceInfoList(ctypes.c_void_p(hdev))
+        except Exception:
+            pass
+        return info
+
     def get_battery_details(self):
-        """Comprehensive battery diagnostics including health, dates, manufacturer, cycles, voltage, and chemistry."""
+        """Comprehensive battery diagnostics including health, dates, manufacturer, cycles, power rate, voltage, temperature, and powercfg history."""
         data = {
             "hasBattery": False,
             "percent": 0,
@@ -4223,6 +4448,7 @@ class HardwareCollector:
             "serialNumber": "Unknown",
             "uniqueId": "",
             "chemistry": "Lithium-Ion",
+            "technology": "Rechargeable",
             "designCapacity": "N/A",
             "fullChargeCapacity": "N/A",
             "remainingCapacity": "N/A",
@@ -4230,12 +4456,22 @@ class HardwareCollector:
             "fullChargeCapacityMWh": 0,
             "remainingCapacityMWh": 0,
             "cycleCount": None,
+            "estimatedCycleCount": None,
+            "cycleCountDisplay": "N/A",
             "voltage": "N/A",
             "designVoltage": "N/A",
-            "temperature": "N/A",
+            "chargeRateMW": None,
+            "dischargeRateMW": None,
+            "powerRateFormatted": "N/A",
+            "temperature": "N/A (No Sensor)",
+            "temperatureCelsius": None,
             "manufactureDate": None,
             "firstUseDate": None,
             "estimatedRuntime": "N/A",
+            "activeRuntimeEstimate": "N/A",
+            "connectedStandbyEstimate": "N/A",
+            "totalEnergyDischargedMWh": None,
+            "totalEnergyDischargedFormatted": "N/A",
             "conservationMode": {
                 "supported": False,
                 "featureName": "Smart Charging & Battery Conservation",
@@ -4254,25 +4490,95 @@ class HardwareCollector:
                     data["percent"] = round(b.percent, 1)
                     data["powerPlugged"] = b.power_plugged
                     data["status"] = "Plugged In (Charging)" if b.power_plugged else "Discharging"
-                    if b.secsleft and b.secsleft > 0:
+                    if b.secsleft and 0 < b.secsleft < 0xFFFFFFFF:
                         h, m = divmod(b.secsleft // 60, 60)
                         data["estimatedRuntime"] = f"{h}h {m}m"
             except Exception:
                 pass
 
-        # 2. Win32_Battery (Standard CIM)
+        # 2. Direct Win32 Battery IOCTLs (works without Admin, handles missing WMI fields)
+        ioctl_bat = self._query_battery_ioctl(include_static=True)
+        if ioctl_bat.get("present"):
+            data["hasBattery"] = True
+            if ioctl_bat.get("designCapacityMWh"):
+                val = ioctl_bat["designCapacityMWh"]
+                data["designCapacityMWh"] = val
+                data["designCapacity"] = f"{val:,} mWh ({val / 1000.0:.1f} Wh)"
+            if ioctl_bat.get("fullChargeCapacityMWh"):
+                val = ioctl_bat["fullChargeCapacityMWh"]
+                data["fullChargeCapacityMWh"] = val
+                data["fullChargeCapacity"] = f"{val:,} mWh ({val / 1000.0:.1f} Wh)"
+            if ioctl_bat.get("remainingCapacityMWh") is not None:
+                val = ioctl_bat["remainingCapacityMWh"]
+                data["remainingCapacityMWh"] = val
+                data["remainingCapacity"] = f"{val:,} mWh ({val / 1000.0:.1f} Wh)"
+            if ioctl_bat.get("voltageMV"):
+                data["voltage"] = f"{ioctl_bat['voltageMV'] / 1000.0:.2f} V"
+            if ioctl_bat.get("manufacturer"):
+                data["manufacturer"] = ioctl_bat["manufacturer"]
+            if ioctl_bat.get("deviceName"):
+                data["deviceName"] = ioctl_bat["deviceName"]
+            if ioctl_bat.get("serialNumber"):
+                data["serialNumber"] = ioctl_bat["serialNumber"]
+            if ioctl_bat.get("uniqueId"):
+                data["uniqueId"] = ioctl_bat["uniqueId"]
+            if ioctl_bat.get("chemistry"):
+                data["chemistry"] = ioctl_bat["chemistry"]
+            if ioctl_bat.get("technology"):
+                data["technology"] = ioctl_bat["technology"]
+            if ioctl_bat.get("cycleCount") is not None:
+                data["cycleCount"] = ioctl_bat["cycleCount"]
+            if ioctl_bat.get("temperatureCelsius") is not None:
+                tc = ioctl_bat["temperatureCelsius"]
+                data["temperatureCelsius"] = tc
+                data["temperature"] = f"{tc:.1f} °C"
+            if ioctl_bat.get("manufactureDate"):
+                data["manufactureDate"] = ioctl_bat["manufactureDate"]
+            if ioctl_bat.get("estimatedSeconds") and data["estimatedRuntime"] == "N/A":
+                h, m = divmod(ioctl_bat["estimatedSeconds"] // 60, 60)
+                data["estimatedRuntime"] = f"{h}h {m}m"
+            if ioctl_bat.get("powerState") is not None:
+                pstate = ioctl_bat["powerState"]
+                data["powerPlugged"] = bool(pstate & 0x1)
+                if pstate & 0x4:
+                    data["status"] = "Charging"
+                elif pstate & 0x2:
+                    data["status"] = "Discharging"
+                elif data["powerPlugged"]:
+                    data["status"] = "Plugged In (AC Connected)"
+                else:
+                    data["status"] = "Idle"
+            if ioctl_bat.get("rateMW") is not None:
+                r_mw = ioctl_bat["rateMW"]
+                if r_mw > 0:
+                    data["chargeRateMW"] = r_mw
+                elif r_mw < 0:
+                    data["dischargeRateMW"] = abs(r_mw)
+
+        # 3. Win32_Battery (Standard CIM, includes DesignVoltage)
         if self.wmi_client:
             try:
                 for b in self.wmi_client.Win32_Battery():
                     data["hasBattery"] = True
-                    if getattr(b, "DesignCapacity", None) and int(b.DesignCapacity) > 0:
+                    if getattr(b, "DesignCapacity", None) and int(b.DesignCapacity) > 0 and data["designCapacityMWh"] == 0:
                         val = int(b.DesignCapacity)
                         data["designCapacityMWh"] = val
                         data["designCapacity"] = f"{val:,} mWh ({val / 1000.0:.1f} Wh)"
-                    if getattr(b, "FullChargeCapacity", None) and int(b.FullChargeCapacity) > 0:
+                    if getattr(b, "FullChargeCapacity", None) and int(b.FullChargeCapacity) > 0 and data["fullChargeCapacityMWh"] == 0:
                         val = int(b.FullChargeCapacity)
                         data["fullChargeCapacityMWh"] = val
                         data["fullChargeCapacity"] = f"{val:,} mWh ({val / 1000.0:.1f} Wh)"
+                    if getattr(b, "DesignVoltage", None):
+                        try:
+                            dv = int(b.DesignVoltage)
+                            if dv > 0:
+                                data["designVoltage"] = f"{dv / 1000.0:.2f} V"
+                        except (ValueError, TypeError):
+                            pass
+                    if getattr(b, "Chemistry", None) and data["chemistry"] == "Lithium-Ion":
+                        norm_c = self._normalize_battery_chemistry(int(b.Chemistry))
+                        if norm_c:
+                            data["chemistry"] = norm_c
                     if getattr(b, "EstimatedChargeRemaining", None) and int(b.EstimatedChargeRemaining) > 0:
                         data["percent"] = int(b.EstimatedChargeRemaining)
                     if getattr(b, "Name", None) and data["deviceName"] == "Unknown":
@@ -4282,7 +4588,7 @@ class HardwareCollector:
             except Exception:
                 pass
 
-        # 3. WMI root/wmi
+        # 4. WMI root/wmi (StaticData, FullChargedCapacity, Status, CycleCount, Temperature, Runtime)
         try:
             w_root = wmi.WMI(namespace="root/wmi")
             for sd in w_root.BatteryStaticData():
@@ -4298,6 +4604,15 @@ class HardwareCollector:
                     data["serialNumber"] = str(sd.SerialNumber).strip()
                 if sd.UniqueID:
                     data["uniqueId"] = str(sd.UniqueID).strip()
+                chem_raw = getattr(sd, "Chemistry", None)
+                if isinstance(chem_raw, int) and chem_raw > 0:
+                    try:
+                        chem_bytes = chem_raw.to_bytes(4, "little").decode("ascii", errors="ignore").strip("\x00 ")
+                        norm_c = self._normalize_battery_chemistry(chem_bytes)
+                        if norm_c:
+                            data["chemistry"] = norm_c
+                    except Exception:
+                        pass
 
             for fc in w_root.BatteryFullChargedCapacity():
                 if fc.FullChargedCapacity and fc.FullChargedCapacity > 0:
@@ -4305,21 +4620,59 @@ class HardwareCollector:
                     data["fullChargeCapacity"] = f"{fc.FullChargedCapacity:,} mWh ({fc.FullChargedCapacity / 1000.0:.1f} Wh)"
 
             for bs in w_root.BatteryStatus():
-                if bs.RemainingCapacity:
+                if bs.RemainingCapacity is not None and bs.RemainingCapacity >= 0:
                     data["remainingCapacityMWh"] = bs.RemainingCapacity
                     data["remainingCapacity"] = f"{bs.RemainingCapacity:,} mWh ({bs.RemainingCapacity / 1000.0:.1f} Wh)"
                 if bs.Voltage and bs.Voltage > 0:
                     data["voltage"] = f"{bs.Voltage / 1000.0:.2f} V"
                 if bs.Charging:
                     data["status"] = "Charging"
+                    data["powerPlugged"] = True
                 elif bs.Discharging:
                     data["status"] = "Discharging"
+                    data["powerPlugged"] = False
                 elif bs.PowerOnline:
                     data["status"] = "Plugged In (AC Connected)"
+                    data["powerPlugged"] = True
+                cr = getattr(bs, "ChargeRate", None)
+                dr = getattr(bs, "DischargeRate", None)
+                if cr is not None and 0 < cr < 0x80000000:
+                    data["chargeRateMW"] = int(cr)
+                if dr is not None and 0 < dr < 0x80000000:
+                    data["dischargeRateMW"] = int(dr)
+
+            for bc in w_root.BatteryCycleCount():
+                cyc_val = getattr(bc, "CycleCount", None)
+                if cyc_val is not None and int(cyc_val) >= 0:
+                    cyc_int = int(cyc_val)
+                    if data["cycleCount"] is None or cyc_int > data["cycleCount"]:
+                        data["cycleCount"] = cyc_int
+
+            if data["temperatureCelsius"] is None:
+                for bt in w_root.BatteryTemperature():
+                    raw_t = getattr(bt, "Temperature", None)
+                    if raw_t and 2000 <= int(raw_t) <= 4000:
+                        tc = round((int(raw_t) / 10.0) - 273.15, 1)
+                        if 0.0 <= tc <= 95.0:
+                            data["temperatureCelsius"] = tc
+                            data["temperature"] = f"{tc:.1f} °C"
+                            break
+
+            if data["estimatedRuntime"] == "N/A":
+                for br in w_root.BatteryRuntime():
+                    rt = getattr(br, "EstimatedRuntime", None)
+                    if rt and 0 < int(rt) < 0xFFFFFFFF:
+                        h, m = divmod(int(rt) // 60, 60)
+                        data["estimatedRuntime"] = f"{h}h {m}m"
+                        break
         except Exception:
             pass
 
-        # 4. powercfg /batteryreport for complete capacities, dates, cycles, and chemistry
+        # 5. powercfg /batteryreport /xml for capacities, dates, cycles, chemistry, runtime estimates & energy history
+        earliest_history_date = None
+        total_dc_energy_mwh = 0
+        has_history_energy = False
+
         try:
             tmp_xml = os.path.join(tempfile.gettempdir(), f"bat_query_{os.getpid()}.xml")
             subprocess.run(["powercfg", "/batteryreport", "/xml", "/output", tmp_xml], capture_output=True, text=True, timeout=15)
@@ -4333,27 +4686,31 @@ class HardwareCollector:
                         for child in elem:
                             c_name = child.tag.split("}")[-1] if "}" in child.tag else child.tag
                             text = (child.text or "").strip()
-                            if not text: continue
+                            if not text:
+                                continue
                             if c_name == "DesignCapacity":
                                 try:
                                     val = int(text)
                                     if val > 0 and (data["designCapacityMWh"] == 0 or val > data["designCapacityMWh"]):
                                         data["designCapacityMWh"] = val
                                         data["designCapacity"] = f"{val:,} mWh ({val / 1000.0:.1f} Wh)"
-                                except Exception: pass
+                                except Exception:
+                                    pass
                             elif c_name == "FullChargeCapacity":
                                 try:
                                     val = int(text)
                                     if val > 0 and (data["fullChargeCapacityMWh"] == 0 or val > data["fullChargeCapacityMWh"]):
                                         data["fullChargeCapacityMWh"] = val
                                         data["fullChargeCapacity"] = f"{val:,} mWh ({val / 1000.0:.1f} Wh)"
-                                except Exception: pass
+                                except Exception:
+                                    pass
                             elif c_name == "CycleCount":
                                 try:
                                     val = int(text)
-                                    if val > 0 and (data["cycleCount"] is None or val > data["cycleCount"]):
+                                    if val >= 0 and (data["cycleCount"] is None or val > data["cycleCount"]):
                                         data["cycleCount"] = val
-                                except Exception: pass
+                                except Exception:
+                                    pass
                             elif c_name == "Manufacturer" and (data["manufacturer"] in ("Unknown", "")):
                                 data["manufacturer"] = text
                             elif c_name == "Id" and (data["deviceName"] in ("Unknown", "")):
@@ -4361,19 +4718,56 @@ class HardwareCollector:
                             elif c_name == "SerialNumber" and (data["serialNumber"] in ("Unknown", "")):
                                 data["serialNumber"] = text
                             elif c_name == "Chemistry":
-                                if text == "LiP": data["chemistry"] = "Lithium Polymer (LiP)"
-                                elif text == "LION": data["chemistry"] = "Lithium-Ion (Li-Ion)"
-                                else: data["chemistry"] = text
+                                norm_c = self._normalize_battery_chemistry(text)
+                                if norm_c:
+                                    data["chemistry"] = norm_c
                             elif c_name == "ManufactureDate" and not data["manufactureDate"]:
                                 data["manufactureDate"] = text
                             elif c_name == "FirstUse" and not data["firstUseDate"]:
                                 data["firstUseDate"] = text
-                try: os.remove(tmp_xml)
-                except Exception: pass
+                    elif t_name == "RuntimeEstimates":
+                        for sub in elem:
+                            s_name = sub.tag.split("}")[-1] if "}" in sub.tag else sub.tag
+                            if s_name in ("FullChargeCapacity", "DesignCapacity"):
+                                for rt_el in sub:
+                                    rt_name = rt_el.tag.split("}")[-1] if "}" in rt_el.tag else rt_el.tag
+                                    rt_txt = (rt_el.text or "").strip()
+                                    if rt_name == "ActiveRuntime" and data["activeRuntimeEstimate"] == "N/A":
+                                        parsed_rt = self._parse_iso_duration(rt_txt)
+                                        if parsed_rt:
+                                            data["activeRuntimeEstimate"] = parsed_rt
+                                    elif rt_name == "ConnectedStandbyRuntime" and data["connectedStandbyEstimate"] == "N/A":
+                                        parsed_cs = self._parse_iso_duration(rt_txt)
+                                        if parsed_cs:
+                                            data["connectedStandbyEstimate"] = parsed_cs
+                    elif t_name == "HistoryEntry":
+                        sd = elem.attrib.get("LocalStartDate") or elem.attrib.get("StartDate") or ""
+                        if sd and len(sd) >= 10:
+                            d_part = sd[:10]
+                            if earliest_history_date is None or d_part < earliest_history_date:
+                                earliest_history_date = d_part
+                        try:
+                            ae = int(elem.attrib.get("ActiveDcEnergy", 0) or 0)
+                            ce = int(elem.attrib.get("CsDcEnergy", 0) or 0)
+                            if ae > 0:
+                                total_dc_energy_mwh += ae
+                                has_history_energy = True
+                            if ce > 0:
+                                total_dc_energy_mwh += ce
+                                has_history_energy = True
+                            h_cyc = int(elem.attrib.get("CycleCount", 0) or 0)
+                            if h_cyc > 0 and (data["cycleCount"] is None or h_cyc > data["cycleCount"]):
+                                data["cycleCount"] = h_cyc
+                        except Exception:
+                            pass
+                try:
+                    os.remove(tmp_xml)
+                except Exception:
+                    pass
         except Exception:
             pass
 
-        # 4b. HTML fallback if XML did not yield design capacity
+        # 5b. HTML fallback if XML did not yield design capacity
         if data["designCapacityMWh"] == 0:
             try:
                 tmp_html = os.path.join(tempfile.gettempdir(), f"bat_query_{os.getpid()}.html")
@@ -4396,7 +4790,9 @@ class HardwareCollector:
                             data["fullChargeCapacity"] = f"{val:,} mWh ({val / 1000.0:.1f} Wh)"
                     m_cyc = re.search(r"CYCLE COUNT\s*</td>\s*<td[^>]*>([0-9]+)", hcontent, re.I)
                     if m_cyc:
-                        data["cycleCount"] = int(m_cyc.group(1))
+                        c_val = int(m_cyc.group(1))
+                        if data["cycleCount"] is None or c_val > data["cycleCount"]:
+                            data["cycleCount"] = c_val
                     m_mfr = re.search(r"MANUFACTURER\s*</td>\s*<td[^>]*>([^<]+)", hcontent, re.I)
                     if m_mfr and data["manufacturer"] in ("Unknown", ""):
                         data["manufacturer"] = m_mfr.group(1).strip()
@@ -4408,16 +4804,17 @@ class HardwareCollector:
                         data["serialNumber"] = m_sn.group(1).strip()
                     m_chem = re.search(r"CHEMISTRY\s*</td>\s*<td[^>]*>([^<]+)", hcontent, re.I)
                     if m_chem:
-                        ct = m_chem.group(1).strip()
-                        if ct == "LiP": data["chemistry"] = "Lithium Polymer (LiP)"
-                        elif ct == "LION": data["chemistry"] = "Lithium-Ion (Li-Ion)"
-                        else: data["chemistry"] = ct
-                    try: os.remove(tmp_html)
-                    except Exception: pass
+                        norm_c = self._normalize_battery_chemistry(m_chem.group(1).strip())
+                        if norm_c:
+                            data["chemistry"] = norm_c
+                    try:
+                        os.remove(tmp_html)
+                    except Exception:
+                        pass
             except Exception:
                 pass
 
-        # 5. Health & Remaining Capacity Calculations
+        # 6. Health, Remaining Capacity, Power Rate & Cycle History Calculations
         if data["fullChargeCapacityMWh"] > 0 and data["designCapacityMWh"] > 0:
             health = round((data["fullChargeCapacityMWh"] / data["designCapacityMWh"]) * 100, 1)
             data["healthPercent"] = health
@@ -4433,7 +4830,46 @@ class HardwareCollector:
             data["remainingCapacityMWh"] = rem
             data["remainingCapacity"] = f"{rem:,} mWh ({rem / 1000.0:.1f} Wh)"
 
-        # 6. Fallback dates from BIOS release date and OS install date
+        if data["chargeRateMW"] and data["chargeRateMW"] > 0:
+            data["powerRateFormatted"] = f"+{data['chargeRateMW'] / 1000.0:.2f} W (Charging)"
+            if data["estimatedRuntime"] == "N/A" and data["fullChargeCapacityMWh"] > data["remainingCapacityMWh"]:
+                mins_full = int(round(((data["fullChargeCapacityMWh"] - data["remainingCapacityMWh"]) / data["chargeRateMW"]) * 60))
+                if 1 <= mins_full <= 24 * 60:
+                    h, m = divmod(mins_full, 60)
+                    data["estimatedRuntime"] = f"{h}h {m}m to full" if h > 0 else f"{m}m to full"
+        elif data["dischargeRateMW"] and data["dischargeRateMW"] > 0:
+            data["powerRateFormatted"] = f"-{data['dischargeRateMW'] / 1000.0:.2f} W (Discharging)"
+            if data["estimatedRuntime"] == "N/A" and data["remainingCapacityMWh"] > 0:
+                mins_rem = int(round((data["remainingCapacityMWh"] / data["dischargeRateMW"]) * 60))
+                if 1 <= mins_rem <= 48 * 60:
+                    h, m = divmod(mins_rem, 60)
+                    data["estimatedRuntime"] = f"{h}h {m}m" if h > 0 else f"{m}m"
+        elif data["powerPlugged"]:
+            data["powerRateFormatted"] = "0.00 W (AC Idle)"
+
+        if has_history_energy and total_dc_energy_mwh > 0:
+            data["totalEnergyDischargedMWh"] = total_dc_energy_mwh
+            data["totalEnergyDischargedFormatted"] = f"{total_dc_energy_mwh / 1000.0:.1f} Wh ({total_dc_energy_mwh:,} mWh)"
+            if data["designCapacityMWh"] > 0:
+                data["estimatedCycleCount"] = round(total_dc_energy_mwh / data["designCapacityMWh"], 1)
+
+        cyc_fw = data["cycleCount"]
+        cyc_est = data["estimatedCycleCount"]
+        if cyc_fw is not None and cyc_fw > 0:
+            data["cycleCountDisplay"] = f"{cyc_fw:,} Cycles"
+        elif cyc_fw == 0 and cyc_est is not None and cyc_est >= 0.5:
+            data["cycleCountDisplay"] = f"0 (Firmware) • ~{round(cyc_est)} Est. Cycles"
+        elif cyc_fw == 0:
+            data["cycleCountDisplay"] = "0 Cycles"
+        elif cyc_est is not None and cyc_est >= 0.5:
+            data["cycleCountDisplay"] = f"~{round(cyc_est)} Est. Cycles"
+        else:
+            data["cycleCountDisplay"] = "N/A"
+
+        # 7. Fallback dates from powercfg history, BIOS release date and OS install date
+        if not data["firstUseDate"] and earliest_history_date:
+            data["firstUseDate"] = earliest_history_date
+
         if not data["manufactureDate"] and self.wmi_client:
             try:
                 for bios in self.wmi_client.Win32_BIOS():
@@ -4454,7 +4890,7 @@ class HardwareCollector:
             except Exception:
                 pass
 
-        # 7. Conservation Mode / Battery Threshold Detection
+        # 8. Conservation Mode / Battery Threshold Detection
         try:
             data["conservationMode"] = self._detect_battery_threshold_mode(data)
         except Exception:
@@ -4948,12 +5384,48 @@ class HardwareCollector:
                 b = psutil.sensors_battery()
                 if b:
                     bat_live = {
+                        "hasBattery": True,
                         "percent": round(b.percent, 1),
                         "powerPlugged": b.power_plugged,
                         "status": "Plugged In (Charging)" if b.power_plugged else "Discharging"
                     }
+                    if b.secsleft and 0 < b.secsleft < 0xFFFFFFFF:
+                        h, m = divmod(b.secsleft // 60, 60)
+                        bat_live["estimatedRuntime"] = f"{h}h {m}m"
             except Exception:
                 pass
+        try:
+            ioctl_live = self._query_battery_ioctl(include_static=False)
+            if ioctl_live.get("present"):
+                pstate = ioctl_live.get("powerState")
+                if bat_live is None:
+                    ps_val = pstate or 0
+                    plugged = bool(ps_val & 0x1)
+                    bat_live = {
+                        "hasBattery": True,
+                        "percent": 0,
+                        "powerPlugged": plugged,
+                        "status": "Charging" if (ps_val & 0x4) else ("Discharging" if (ps_val & 0x2) else ("Plugged In (AC Connected)" if plugged else "Idle"))
+                    }
+                elif pstate is not None:
+                    plugged = bool(pstate & 0x1)
+                    bat_live["powerPlugged"] = plugged
+                    bat_live["status"] = "Charging" if (pstate & 0x4) else ("Discharging" if (pstate & 0x2) else ("Plugged In (AC Connected)" if plugged else "Idle"))
+                if ioctl_live.get("voltageMV"):
+                    bat_live["voltage"] = f"{ioctl_live['voltageMV'] / 1000.0:.2f} V"
+                if ioctl_live.get("remainingCapacityMWh") is not None:
+                    rc = ioctl_live["remainingCapacityMWh"]
+                    bat_live["remainingCapacity"] = f"{rc:,} mWh ({rc / 1000.0:.1f} Wh)"
+                if ioctl_live.get("rateMW") is not None:
+                    r_mw = ioctl_live["rateMW"]
+                    if r_mw > 0:
+                        bat_live["powerRateFormatted"] = f"+{r_mw / 1000.0:.2f} W (Charging)"
+                    elif r_mw < 0:
+                        bat_live["powerRateFormatted"] = f"-{abs(r_mw) / 1000.0:.2f} W (Discharging)"
+                    elif bat_live.get("powerPlugged"):
+                        bat_live["powerRateFormatted"] = "0.00 W (AC Idle)"
+        except Exception:
+            pass
 
         return {
             "timestamp": datetime.datetime.now().isoformat(),

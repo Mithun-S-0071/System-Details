@@ -1330,9 +1330,12 @@ function renderPeripherals(p) {
     setVal('valBatRemainingCap', bat.remainingCapacity);
     setVal('valBatVoltage', bat.voltage);
     setVal('valBatDesignVoltage', bat.designVoltage);
+    setVal('valBatPowerRate', bat.powerRateFormatted || 'N/A');
 
-    setVal('valBatCycleCount', bat.cycleCount !== null && bat.cycleCount !== undefined ? `${bat.cycleCount} Cycles` : 'N/A');
+    setVal('valBatCycleCount', bat.cycleCountDisplay || (bat.cycleCount !== null && bat.cycleCount !== undefined ? `${bat.cycleCount} Cycles` : 'N/A'));
     setVal('valBatTemp', bat.temperature);
+    setVal('valBatActiveRuntimeEst', bat.activeRuntimeEstimate || 'N/A');
+    setVal('valBatEnergyDrained', bat.totalEnergyDischargedFormatted || 'N/A');
     setVal('valBatManufactureDate', bat.manufactureDate);
     setVal('valBatFirstUseDate', bat.firstUseDate);
     setVal('valBatStatusDesc', `${bat.status || 'Active'} (${bat.powerPlugged ? 'AC Connected' : 'Battery Power'})`);
@@ -1586,6 +1589,24 @@ function handleLiveMetrics(metrics) {
         if (valSrc) valSrc.textContent = b.status || (b.powerPlugged ? 'Plugged In (AC Line)' : 'Battery Power (DC)');
         const badgeStat = document.getElementById('badgeBatteryStatus');
         if (badgeStat) badgeStat.textContent = b.status || (b.powerPlugged ? 'Plugged In (AC)' : 'Discharging');
+        const valVolt = document.getElementById('valBatVoltage');
+        if (valVolt && b.voltage) valVolt.textContent = b.voltage;
+        const valRem = document.getElementById('valBatRemainingCap');
+        if (valRem && b.remainingCapacity) valRem.textContent = b.remainingCapacity;
+        const valRate = document.getElementById('valBatPowerRate');
+        if (valRate && b.powerRateFormatted) valRate.textContent = b.powerRateFormatted;
+        const valStatusDesc = document.getElementById('valBatStatusDesc');
+        if (valStatusDesc && b.status) valStatusDesc.textContent = `${b.status} (${b.powerPlugged ? 'AC Connected' : 'Battery Power'})`;
+        const valRuntime = document.getElementById('valBatteryRuntime');
+        if (valRuntime) {
+            if (b.estimatedRuntime) {
+                valRuntime.textContent = `${b.estimatedRuntime} estimated remaining`;
+            } else if (b.powerPlugged) {
+                valRuntime.textContent = 'AC Connected (Full / Sustained Power)';
+            } else {
+                valRuntime.textContent = 'Battery Power Active';
+            }
+        }
     }
 
     // NPU Live Telemetry update (0.5s)

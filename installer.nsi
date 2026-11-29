@@ -1,11 +1,16 @@
 Unicode True
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
+!include "LogicLib.nsh"
 
 !define APP_NAME "SystemDetails"
 !define APP_PUBLISHER "Mithun-S-0071"
-!define APP_VERSION "1.1.1.0"
-!define APP_VERSION_SHORT "1.1.1"
+!ifndef APP_VERSION
+    !define APP_VERSION "1.1.2.0"
+!endif
+!ifndef APP_VERSION_SHORT
+    !define APP_VERSION_SHORT "1.1.2"
+!endif
 !define APP_EXE "SystemDetails.exe"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
 
@@ -43,7 +48,54 @@ VIAddVersionKey "ProductVersion" "${APP_VERSION}"
 
 !insertmacro MUI_LANGUAGE "English"
 
+Function .onInit
+    ; Locate any existing installation across 64-bit, 32-bit (WOW6432Node), and HKCU views
+    ; so upgrades automatically target and overwrite the previous version cleanly.
+    StrCpy $0 ""
+    SetRegView 64
+    ReadRegStr $0 HKLM "${UNINSTALL_KEY}" "InstallLocation"
+    ${If} $0 == ""
+        SetRegView 32
+        ReadRegStr $0 HKLM "${UNINSTALL_KEY}" "InstallLocation"
+    ${EndIf}
+    ${If} $0 == ""
+        SetRegView 64
+        ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
+    ${EndIf}
+    ${If} $0 == ""
+        SetRegView 32
+        ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
+    ${EndIf}
+
+    ${If} $0 != ""
+        StrCpy $INSTDIR $0
+    ${EndIf}
+    SetRegView 64
+FunctionEnd
+
+Function un.onInit
+    SetRegView 64
+FunctionEnd
+
 Section "SystemDetails Application" SecMain
+    SetOverwrite on
+
+    ; Stop any running instance so binaries and runtime files can be overwritten cleanly
+    nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM "${APP_EXE}" /T'
+    Pop $0
+    Pop $1
+    ${If} $0 == 0
+        Sleep 500
+    ${EndIf}
+
+    ; Remove previous application payload in $INSTDIR so the newer version overwrites cleanly
+    Delete "$INSTDIR\${APP_EXE}"
+    Delete "$INSTDIR\WebView2Loader.dll"
+    Delete "$INSTDIR\Uninstall.exe"
+    RMDir /r "$INSTDIR\src"
+    RMDir /r "$INSTDIR\backend"
+    RMDir /r "$INSTDIR\python"
+
     SetOutPath "$INSTDIR"
 
     File "output\SystemDetails.exe"
@@ -67,6 +119,13 @@ Section "SystemDetails Application" SecMain
     CreateShortCut "$SMPROGRAMS\${APP_NAME}\Uninstall ${APP_NAME}.lnk" "$INSTDIR\Uninstall.exe" "" "$INSTDIR\Uninstall.exe" 0
     CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
 
+    ; Remove legacy 32-bit/HKCU uninstall keys to avoid duplicate entries, then register in 64-bit view
+    SetRegView 32
+    DeleteRegKey HKLM "${UNINSTALL_KEY}"
+    DeleteRegKey HKCU "${UNINSTALL_KEY}"
+    SetRegView 64
+    DeleteRegKey HKCU "${UNINSTALL_KEY}"
+
     ; Add/Remove Programs Registration
     WriteRegStr HKLM "${UNINSTALL_KEY}" "DisplayName" "${APP_NAME} - Hardware Intelligence & System Diagnostics"
     WriteRegStr HKLM "${UNINSTALL_KEY}" "Publisher" "${APP_PUBLISHER}"
@@ -85,6 +144,13 @@ Section "SystemDetails Application" SecMain
 SectionEnd
 
 Section "Uninstall"
+    nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM "${APP_EXE}" /T'
+    Pop $0
+    Pop $1
+    ${If} $0 == 0
+        Sleep 500
+    ${EndIf}
+
     Delete "$DESKTOP\${APP_NAME}.lnk"
     Delete "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk"
     Delete "$SMPROGRAMS\${APP_NAME}\Uninstall ${APP_NAME}.lnk"
@@ -98,5 +164,10 @@ Section "Uninstall"
     RMDir /r "$INSTDIR\python"
     RMDir "$INSTDIR"
 
+    SetRegView 32
     DeleteRegKey HKLM "${UNINSTALL_KEY}"
+    DeleteRegKey HKCU "${UNINSTALL_KEY}"
+    SetRegView 64
+    DeleteRegKey HKLM "${UNINSTALL_KEY}"
+    DeleteRegKey HKCU "${UNINSTALL_KEY}"
 SectionEnd
