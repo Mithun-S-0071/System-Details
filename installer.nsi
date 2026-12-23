@@ -6,10 +6,10 @@ Unicode True
 !define APP_NAME "SystemDetails"
 !define APP_PUBLISHER "Mithun-S-0071"
 !ifndef APP_VERSION
-    !define APP_VERSION "1.1.2.0"
+    !define APP_VERSION "1.1.3.0"
 !endif
 !ifndef APP_VERSION_SHORT
-    !define APP_VERSION_SHORT "1.1.2"
+    !define APP_VERSION_SHORT "1.1.3"
 !endif
 !define APP_EXE "SystemDetails.exe"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"

@@ -1040,16 +1040,46 @@ function renderGraphics(gpus, displays) {
         displays.forEach(d => {
             const div = document.createElement('div');
             div.className = 'card';
+            const isInternal = d.isInternal === true;
+            const typeBadge = d.displayType || (isInternal ? 'Internal Panel' : 'External Display');
+            const badgeStyle = isInternal
+                ? 'background: rgba(56, 189, 248, 0.14); color: var(--accent-cyan); border-color: rgba(56, 189, 248, 0.35);'
+                : 'background: rgba(16, 185, 129, 0.14); color: var(--accent-emerald); border-color: rgba(16, 185, 129, 0.35);';
+            const modelLabel = isInternal ? 'Panel Name' : 'Display Model';
+            const modelVal = d.panelName || d.name || 'N/A';
+
             div.innerHTML = `
                 <div class="card-header">
-                    <span class="card-title">🖥️ ${d.name}</span>
-                    <span class="card-badge">${d.status}</span>
+                    <span class="card-title">${isInternal ? '💻' : '🖥️'} ${isInternal ? 'Internal Panel' : (d.name || modelVal)}</span>
+                    <span class="card-badge" style="${badgeStyle}">${typeBadge}</span>
                 </div>
                 <div class="spec-list">
                     <div class="spec-row">
-                        <span class="spec-label">Native Resolution</span>
-                        <span class="spec-val">${d.resolution}</span>
+                        <span class="spec-label">${modelLabel}</span>
+                        <span class="spec-val" style="color: var(--accent-cyan); font-weight: 700;">${modelVal}</span>
                     </div>
+                    <div class="spec-row">
+                        <span class="spec-label">Manufacturer</span>
+                        <span class="spec-val">${d.manufacturer || 'Unknown'}</span>
+                    </div>
+                    <div class="spec-row">
+                        <span class="spec-label">Connection Interface</span>
+                        <span class="spec-val">${d.connectionType || typeBadge}</span>
+                    </div>
+                    <div class="spec-row">
+                        <span class="spec-label">Native Resolution</span>
+                        <span class="spec-val">${d.resolution || 'N/A'}</span>
+                    </div>
+                    ${d.screenSize ? `
+                    <div class="spec-row">
+                        <span class="spec-label">Physical Screen Size</span>
+                        <span class="spec-val">${d.screenSize}</span>
+                    </div>` : ''}
+                    ${d.panelId && d.panelId !== 'N/A' ? `
+                    <div class="spec-row">
+                        <span class="spec-label">EDID Hardware ID</span>
+                        <span class="spec-val"><code>${d.panelId}</code></span>
+                    </div>` : ''}
                 </div>
             `;
             dispContainer.appendChild(div);
@@ -1148,6 +1178,13 @@ function renderThermals(thermals) {
 
 function renderNetwork(interfaces, wifi) {
     if (wifi) {
+        const wifiTitleEl = document.getElementById('wifiCardTitle');
+        if (wifiTitleEl) {
+            const wifiLogo = LogoMapper.getNetworkLogo(wifi.description || wifi.interface, wifi.manufacturer, wifi.driverProvider, wifi.pnpDeviceId);
+            wifiTitleEl.innerHTML = wifiLogo
+                ? `<img src="${wifiLogo.path}" alt="${wifiLogo.name}" class="net-vendor-logo"> Wi-Fi Live Telemetry & Data Usage`
+                : `📡 Wi-Fi Live Telemetry & Data Usage`;
+        }
         const valTotal = document.getElementById('valWifiTotalData');
         if (valTotal) valTotal.textContent = wifi.totalFormatted || '--';
         const valRecv = document.getElementById('valWifiRecvData');
@@ -1195,54 +1232,114 @@ function renderNetwork(interfaces, wifi) {
         }
     }
 
-    const container = document.getElementById('networkAdaptersList');
-    if (!container) return;
-    container.innerHTML = '';
+    const hwList = document.getElementById('hardwareNetworkAdaptersList');
+    const virtList = document.getElementById('virtualNetworkAdaptersList');
+    const virtCard = document.getElementById('virtualAdaptersCard');
+    const badgeHwCount = document.getElementById('badgeHwAdaptersCount');
+    const badgeVirtCount = document.getElementById('badgeVirtAdaptersCount');
 
-    interfaces.forEach(nic => {
+    const hwAdapters = (interfaces || []).filter(nic => !nic.isVirtual);
+    const virtAdapters = (interfaces || []).filter(nic => nic.isVirtual);
+
+    if (badgeHwCount) badgeHwCount.textContent = `${hwAdapters.length} Adapter${hwAdapters.length === 1 ? '' : 's'}`;
+    if (badgeVirtCount) badgeVirtCount.textContent = `${virtAdapters.length} Adapter${virtAdapters.length === 1 ? '' : 's'}`;
+    if (virtCard) virtCard.style.display = virtAdapters.length > 0 ? '' : 'none';
+
+    const buildAdapterCard = (nic) => {
         const div = document.createElement('div');
         div.className = 'card';
-        const isConn = nic.connected !== false;
+        const isConn = nic.connected === true;
+        const logo = LogoMapper.getNetworkLogo(nic.description, nic.manufacturer, nic.driverProvider, nic.pnpDeviceId);
+        const iconHtml = logo
+            ? `<img src="${logo.path}" alt="${logo.name}" class="net-vendor-logo">`
+            : `<span style="margin-right: 6px;">${nic.isVirtual ? '🧩' : '📶'}</span>`;
+
         const badgeText = isConn ? (nic.dhcpEnabled ? 'Connected • DHCP' : 'Connected • Static') : 'Disconnected';
+        const badgeStyle = isConn
+            ? 'background: rgba(16, 185, 129, 0.14); color: var(--accent-emerald); border-color: rgba(16, 185, 129, 0.35);'
+            : 'background: rgba(148, 163, 184, 0.12); color: var(--text-muted); border-color: rgba(148, 163, 184, 0.25);';
+
         const ctrlSpeedRow = nic.controllerMaxSpeed
             ? `<div class="spec-row"><span class="spec-label">Controller Max Speed</span><span class="spec-val" style="color: var(--accent-emerald); font-weight: 600;">${nic.controllerMaxSpeed}</span></div>`
             : '';
-        const linkSpeedRow = nic.currentLinkSpeed
-            ? `<div class="spec-row"><span class="spec-label">Current Link Speed</span><span class="spec-val" style="color: var(--accent-cyan); font-weight: 600;">${nic.currentLinkSpeed}</span></div>`
-            : '';
 
-        div.innerHTML = `
-            <div class="card-header">
-                <span class="card-title">📶 ${nic.description}</span>
-                <span class="card-badge">${badgeText}</span>
-            </div>
-            <div class="spec-list">
+        let bodyRows = '';
+        if (isConn) {
+            const linkSpeedRow = nic.currentLinkSpeed
+                ? `<div class="spec-row"><span class="spec-label">Current Link Speed</span><span class="spec-val" style="color: var(--accent-cyan); font-weight: 600;">${nic.currentLinkSpeed}</span></div>`
+                : '';
+            const trafficRow = nic.traffic && nic.traffic.totalFormatted
+                ? `<div class="spec-row"><span class="spec-label">Session Traffic (RX / TX)</span><span class="spec-val">${nic.traffic.recvFormatted} / ${nic.traffic.sentFormatted}</span></div>`
+                : '';
+            bodyRows = `
                 ${ctrlSpeedRow}
                 ${linkSpeedRow}
                 <div class="spec-row">
                     <span class="spec-label">IPv4 Address</span>
-                    <span class="spec-val" style="color: var(--accent-cyan); font-weight: 700;">${nic.ipv4}</span>
+                    <span class="spec-val" style="color: var(--accent-cyan); font-weight: 700;">${nic.ipv4 || 'N/A'}</span>
                 </div>
                 <div class="spec-row">
                     <span class="spec-label">MAC Address</span>
-                    <span class="spec-val"><code>${nic.macAddress}</code></span>
+                    <span class="spec-val"><code>${nic.macAddress || 'N/A'}</code></span>
                 </div>
                 <div class="spec-row">
                     <span class="spec-label">Subnet Mask</span>
-                    <span class="spec-val">${nic.subnetMask}</span>
+                    <span class="spec-val">${nic.subnetMask || 'N/A'}</span>
                 </div>
                 <div class="spec-row">
                     <span class="spec-label">Default Gateway</span>
-                    <span class="spec-val">${nic.defaultGateway}</span>
+                    <span class="spec-val">${nic.defaultGateway || 'N/A'}</span>
                 </div>
                 <div class="spec-row">
                     <span class="spec-label">DNS Servers</span>
                     <span class="spec-val">${(nic.dnsServers || []).join(', ') || 'N/A'}</span>
                 </div>
+                ${trafficRow}
+            `;
+        } else {
+            bodyRows = `
+                ${ctrlSpeedRow}
+                <div class="spec-row">
+                    <span class="spec-label">Connection Status</span>
+                    <span class="spec-val" style="color: var(--text-muted); font-weight: 600;">Disconnected</span>
+                </div>
+                <div class="spec-row">
+                    <span class="spec-label">Interface</span>
+                    <span class="spec-val">${nic.adapterName || (nic.isVirtual ? 'Virtual Adapter' : 'Network Adapter')}</span>
+                </div>
+                ${nic.macAddress && nic.macAddress !== 'N/A' ? `
+                <div class="spec-row">
+                    <span class="spec-label">MAC Address</span>
+                    <span class="spec-val"><code>${nic.macAddress}</code></span>
+                </div>` : ''}
+            `;
+        }
+
+        div.innerHTML = `
+            <div class="card-header">
+                <span class="card-title" style="display: flex; align-items: center;">${iconHtml}<span>${nic.description}</span></span>
+                <span class="card-badge" style="${badgeStyle}">${badgeText}</span>
+            </div>
+            <div class="spec-list">
+                ${bodyRows}
             </div>
         `;
-        container.appendChild(div);
-    });
+        return div;
+    };
+
+    if (hwList) {
+        hwList.innerHTML = '';
+        if (hwAdapters.length === 0) {
+            hwList.innerHTML = '<div style="color: var(--text-muted); padding: 12px;">No hardware network adapters detected.</div>';
+        } else {
+            hwAdapters.forEach(nic => hwList.appendChild(buildAdapterCard(nic)));
+        }
+    }
+
+    if (virtList) {
+        virtList.innerHTML = '';
+        virtAdapters.forEach(nic => virtList.appendChild(buildAdapterCard(nic)));
+    }
 }
 
 function renderPeripherals(p) {

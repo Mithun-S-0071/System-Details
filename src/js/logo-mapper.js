@@ -30,7 +30,12 @@ const LogoMapper = {
         compaq: 'logo/compaq.svg',
         intel: 'logo/intel.svg',
         amd: 'logo/amd.svg',
-        nvidia: 'logo/nvidia.svg'
+        nvidia: 'logo/nvidia.svg',
+        realtek: 'logo/realtek.svg',
+        mediatek: 'logo/mediatek.svg',
+        atheros: 'logo/atheros.svg',
+        qualcomm: 'logo/atheros.svg',
+        broadcom: 'logo/broadcom.svg'
     },
 
     getSystemLogo(manufacturer, model, cpuName, cpuManufacturer, moboManufacturer) {
@@ -97,6 +102,31 @@ const LogoMapper = {
         }
         if (text.includes('intel') || text.includes('iris') || text.includes('arc') || text.includes('uhd')) {
             return { path: this.logos.intel, name: 'INTEL' };
+        }
+        return null;
+    },
+
+    getNetworkLogo(description, manufacturer, driverProvider, pnpDeviceId) {
+        const text = `${description || ''} ${manufacturer || ''} ${driverProvider || ''}`.toLowerCase();
+        const pnp = (pnpDeviceId || '').toUpperCase();
+
+        if (text.includes('realtek') || pnp.includes('VEN_10EC')) {
+            return { path: this.logos.realtek, name: 'Realtek' };
+        }
+        if (text.includes('mediatek') || text.includes('mt79') || text.includes('mt76') || pnp.includes('VEN_14C3')) {
+            return { path: this.logos.mediatek, name: 'MediaTek' };
+        }
+        if (text.includes('atheros') || text.includes('qualcomm') || text.includes('qca') || pnp.includes('VEN_168C') || pnp.includes('VEN_1969')) {
+            return { path: this.logos.atheros, name: 'Qualcomm Atheros' };
+        }
+        if (text.includes('broadcom') || text.includes('bcm') || pnp.includes('VEN_14E4')) {
+            return { path: this.logos.broadcom, name: 'Broadcom' };
+        }
+        if (text.includes('intel') || pnp.includes('VEN_8086')) {
+            return { path: this.logos.intel, name: 'Intel' };
+        }
+        if (text.includes('amd') || text.includes('rz6') || pnp.includes('VEN_1022')) {
+            return { path: this.logos.amd, name: 'AMD' };
         }
         return null;
     }

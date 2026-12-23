@@ -3114,29 +3114,264 @@ class HardwareCollector:
         hw_luids = [g["luid"] for g in data["gpus"] if g["isPrimaryHardware"] and g.get("luid")]
         self.gpu_monitor.set_hardware_luids(hw_luids)
 
-        # Enumerate Displays
+        # Enumerate Displays with EDID model & internal/external panel detection
+        data["displays"] = self._get_displays_with_edid()
+        return data
+
+    _EDID_PNP_VENDORS = {
+        "ACI": "ASUS",
+        "ACR": "Acer",
+        "AOC": "AOC",
+        "AUO": "AU Optronics",
+        "BNQ": "BenQ",
+        "BOE": "BOE Technology",
+        "CMN": "Innolux (Chimei)",
+        "CMO": "Chi Mei Optoelectronics",
+        "CSO": "CSOT (TCL)",
+        "DEL": "Dell",
+        "ENC": "EIZO",
+        "GSM": "LG Electronics",
+        "HPN": "HP",
+        "HWP": "HP",
+        "IVM": "iiyama",
+        "LEN": "Lenovo",
+        "LGD": "LG Display",
+        "MSI": "MSI",
+        "NEC": "NEC",
+        "PHL": "Philips",
+        "SAM": "Samsung",
+        "SDC": "Samsung Display",
+        "SEC": "Samsung Display",
+        "SHP": "Sharp",
+        "SNY": "Sony",
+        "TOS": "Toshiba",
+        "VSC": "ViewSonic",
+    }
+
+    @staticmethod
+    def _decode_edid_u16_str(arr):
+        if not arr:
+            return ""
+        return "".join(chr(c) for c in arr if isinstance(c, int) and 0x20 <= c <= 0x7E).strip()
+
+    @staticmethod
+    def _read_edid_from_registry(instance_name):
+        """Reads raw EDID bytes from HKLM\\SYSTEM\\CurrentControlSet\\Enum\\<instance>\\Device Parameters\\EDID."""
+        if not instance_name:
+            return None
+        base_inst = re.sub(r"_\d+$", "", instance_name.strip())
+        subkey = rf"SYSTEM\CurrentControlSet\Enum\{base_inst}\Device Parameters"
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, subkey) as k:
+                val, _ = winreg.QueryValueEx(k, "EDID")
+                if isinstance(val, (bytes, bytearray)) and len(val) >= 128:
+                    return bytes(val)
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
+    def _parse_edid_bytes(edid):
+        """Extracts monitor name (0xFC), panel text (0xFE), serial (0xFF), preferred timing, and physical size from raw EDID."""
+        res = {
+            "monitorName": "",
+            "panelText": "",
+            "serial": "",
+            "nativeWidth": 0,
+            "nativeHeight": 0,
+            "widthCm": 0,
+            "heightCm": 0,
+        }
+        if not edid or len(edid) < 128:
+            return res
+
+        if edid[21] > 0 and edid[22] > 0:
+            res["widthCm"] = edid[21]
+            res["heightCm"] = edid[22]
+
+        for off in (54, 72, 90, 108):
+            blk = edid[off:off + 18]
+            if len(blk) < 18:
+                continue
+            if blk[0] == 0 and blk[1] == 0 and blk[2] == 0:
+                tag = blk[3]
+                txt = blk[5:18].decode("ascii", errors="ignore").strip("\r\n\x00 ")
+                if tag == 0xFC and txt and not res["monitorName"]:
+                    res["monitorName"] = txt
+                elif tag == 0xFE and txt and not res["panelText"]:
+                    res["panelText"] = txt
+                elif tag == 0xFF and txt and not res["serial"]:
+                    res["serial"] = txt
+            else:
+                pix_clk = blk[0] | (blk[1] << 8)
+                if pix_clk > 0 and res["nativeWidth"] == 0:
+                    h_act = blk[2] | ((blk[4] & 0xF0) << 4)
+                    v_act = blk[5] | ((blk[7] & 0xF0) << 4)
+                    if h_act > 0 and v_act > 0:
+                        res["nativeWidth"] = h_act
+                        res["nativeHeight"] = v_act
+        return res
+
+    def _get_displays_with_edid(self):
+        """Enumerates active displays using WMI EDID + ConnectionParams + Registry EDID."""
+        displays = []
+
+        # Collect fallback resolutions from Win32_DesktopMonitor
+        w32_monitors = []
         if self.wmi_client:
             try:
                 for mon in self.wmi_client.Win32_DesktopMonitor():
-                    m_name = (mon.Name or "Generic Monitor").strip()
-                    res_w = mon.ScreenWidth or 0
-                    res_h = mon.ScreenHeight or 0
-                    data["displays"].append({
-                        "name": m_name,
-                        "resolution": f"{res_w} x {res_h}" if res_w > 0 else "Primary Display",
-                        "status": (mon.Status or "OK").strip()
+                    w32_monitors.append({
+                        "name": (mon.Name or "Generic Monitor").strip(),
+                        "width": int(mon.ScreenWidth or 0),
+                        "height": int(mon.ScreenHeight or 0),
+                        "status": (mon.Status or "OK").strip(),
                     })
             except Exception:
                 pass
 
-        if not data["displays"]:
-            data["displays"].append({
-                "name": "Internal Display Panel",
-                "resolution": "Primary Display",
-                "status": "OK"
+        conn_map = {}
+        basic_map = {}
+        wmi_edid_list = []
+        try:
+            w_root = wmi.WMI(namespace="root/wmi")
+            for cp in w_root.WmiMonitorConnectionParams():
+                inst = (getattr(cp, "InstanceName", "") or "").strip()
+                if inst:
+                    conn_map[inst.lower()] = getattr(cp, "VideoOutputTechnology", None)
+            for bp in w_root.WmiMonitorBasicDisplayParams():
+                inst = (getattr(bp, "InstanceName", "") or "").strip()
+                if inst:
+                    basic_map[inst.lower()] = (
+                        int(getattr(bp, "MaxHorizontalImageSize", 0) or 0),
+                        int(getattr(bp, "MaxVerticalImageSize", 0) or 0),
+                    )
+            for mid in w_root.WmiMonitorID():
+                wmi_edid_list.append(mid)
+        except Exception:
+            pass
+
+        internal_techs = {-2147483648, 0x80000000, 6, 11, 13}
+        tech_names = {
+            -2147483648: "Internal (eDP / LVDS)",
+            0x80000000: "Internal (eDP / LVDS)",
+            0: "VGA (HD15)",
+            4: "DVI",
+            5: "HDMI",
+            6: "Internal (LVDS)",
+            10: "DisplayPort",
+            11: "Internal (eDP)",
+            13: "Internal (UDI)",
+            15: "Miracast / Indirect",
+            16: "Indirect Wired",
+        }
+
+        for idx, mid in enumerate(wmi_edid_list):
+            inst = (getattr(mid, "InstanceName", "") or "").strip()
+            inst_low = inst.lower()
+            mfg_code = self._decode_edid_u16_str(getattr(mid, "ManufacturerName", None)).upper()
+            prod_code = self._decode_edid_u16_str(getattr(mid, "ProductCodeID", None)).upper()
+            friendly = self._decode_edid_u16_str(getattr(mid, "UserFriendlyName", None))
+            serial_wmi = self._decode_edid_u16_str(getattr(mid, "SerialNumberID", None))
+
+            raw_edid = self._read_edid_from_registry(inst)
+            parsed_edid = self._parse_edid_bytes(raw_edid)
+
+            tech = conn_map.get(inst_low)
+            is_internal = (tech in internal_techs) if tech is not None else False
+            conn_label = tech_names.get(tech, "Internal Panel" if is_internal else "External Display")
+
+            panel_id = f"{mfg_code}{prod_code}".strip()
+            vendor_name = self._EDID_PNP_VENDORS.get(mfg_code, mfg_code or "Unknown")
+
+            # Choose best model name from EDID descriptors
+            edid_model = parsed_edid["monitorName"] or friendly or parsed_edid["panelText"]
+            if edid_model and edid_model.lower() in ("generic pnp monitor", "default monitor"):
+                edid_model = ""
+            if is_internal:
+                if edid_model and panel_id and edid_model.upper() != panel_id.upper():
+                    panel_name = f"{edid_model} ({panel_id})"
+                else:
+                    panel_name = edid_model or panel_id or "Built-in Display Panel"
+                display_title = "Internal Panel"
+            else:
+                panel_name = edid_model or panel_id or "External Display"
+                display_title = panel_name
+
+            res_w = parsed_edid["nativeWidth"]
+            res_h = parsed_edid["nativeHeight"]
+            if (res_w == 0 or res_h == 0) and idx < len(w32_monitors):
+                res_w = w32_monitors[idx]["width"]
+                res_h = w32_monitors[idx]["height"]
+            if (res_w == 0 or res_h == 0):
+                for wm in w32_monitors:
+                    if wm["width"] > 0 and wm["height"] > 0:
+                        res_w, res_h = wm["width"], wm["height"]
+                        break
+
+            w_cm, h_cm = basic_map.get(inst_low, (0, 0))
+            if (w_cm == 0 or h_cm == 0) and parsed_edid["widthCm"] > 0:
+                w_cm, h_cm = parsed_edid["widthCm"], parsed_edid["heightCm"]
+            diag_str = None
+            if w_cm > 0 and h_cm > 0:
+                diag_in = ((w_cm ** 2 + h_cm ** 2) ** 0.5) / 2.54
+                diag_str = f'{diag_in:.1f}" ({w_cm} x {h_cm} cm)'
+
+            yr = getattr(mid, "YearOfManufacture", None)
+            wk = getattr(mid, "WeekOfManufacture", None)
+            mfg_date = f"{yr} (Week {wk})" if yr and wk else (str(yr) if yr else None)
+
+            displays.append({
+                "name": display_title,
+                "panelName": panel_name,
+                "panelId": panel_id or "N/A",
+                "manufacturer": vendor_name,
+                "isInternal": is_internal,
+                "displayType": "Internal Panel" if is_internal else "External Display",
+                "connectionType": conn_label,
+                "resolution": f"{res_w} x {res_h}" if (res_w > 0 and res_h > 0) else "Active Display",
+                "screenSize": diag_str,
+                "serialNumber": serial_wmi or parsed_edid["serial"] or None,
+                "manufactureDate": mfg_date,
+                "status": "OK",
             })
 
-        return data
+        if not displays:
+            for wm in w32_monitors:
+                if len(w32_monitors) > 1 and wm["name"].lower() == "default monitor":
+                    continue
+                displays.append({
+                    "name": wm["name"],
+                    "panelName": wm["name"],
+                    "panelId": "N/A",
+                    "manufacturer": "Unknown",
+                    "isInternal": "internal" in wm["name"].lower(),
+                    "displayType": "Internal Panel" if "internal" in wm["name"].lower() else "External Display",
+                    "connectionType": "Display",
+                    "resolution": f"{wm['width']} x {wm['height']}" if wm["width"] > 0 else "Primary Display",
+                    "screenSize": None,
+                    "serialNumber": None,
+                    "manufactureDate": None,
+                    "status": wm["status"],
+                })
+
+        if not displays:
+            displays.append({
+                "name": "Internal Panel",
+                "panelName": "Built-in Display Panel",
+                "panelId": "N/A",
+                "manufacturer": "Unknown",
+                "isInternal": True,
+                "displayType": "Internal Panel",
+                "connectionType": "Internal",
+                "resolution": "Primary Display",
+                "screenSize": None,
+                "serialNumber": None,
+                "manufactureDate": None,
+                "status": "OK",
+            })
+
+        return displays
 
     def get_system_temperatures(self):
         data = {
@@ -3643,12 +3878,41 @@ class HardwareCollector:
                     "currentLinkSpeed": link_fmt if connected and link_fmt else ("Disconnected (0 Mbps)" if conn_state == 2 else "N/A"),
                     "rawSpeedBps": int(raw_spd) if raw_spd and str(raw_spd).isdigit() else 0,
                     "virtual": bool(getattr(a, "Virtual", False)),
+                    "hardwareInterface": bool(getattr(a, "HardwareInterface", False)),
+                    "driverProvider": (getattr(a, "DriverProvider", "") or "").strip(),
+                    "isHidden": bool(getattr(a, "Hidden", False)),
                     "macAddress": (getattr(a, "PermanentAddress", "") or getattr(a, "LinkLayerAddress", "") or "").strip(),
                     "pnpDeviceId": (getattr(a, "PnPDeviceID", "") or "").strip(),
                 }
         except Exception:
             pass
         return adapters
+
+    @staticmethod
+    def _is_virtual_network_adapter(desc, pnp_id="", msft_rt=None, physical_adapter=None):
+        """Classifies whether a network adapter is virtual/VPN or actual physical hardware."""
+        desc_low = (desc or "").lower()
+        pnp_up = (pnp_id or "").upper()
+        virtual_keywords = (
+            "radmin", "vpn", "virtual", "hyper-v", "vethernet", "vmware",
+            "virtualbox", "vbox", "tap-windows", "openvpn", "wireguard",
+            "tailscale", "zerotier", "hamachi", "loopback", "teredo",
+            "isatap", "wan miniport", "kernel debug", "wi-fi direct",
+            "bluetooth device (personal area network)", "npcap", "winpcap",
+            "wintun", "ndis", "bridge mac", "qos packet"
+        )
+        if any(k in desc_low for k in virtual_keywords):
+            return True
+        if msft_rt:
+            if msft_rt.get("virtual"):
+                return True
+            if msft_rt.get("hardwareInterface") is False:
+                return True
+        if pnp_up.startswith(("ROOT\\", "SWD\\", "BTH\\")):
+            return True
+        if physical_adapter is False and not pnp_up.startswith(("PCI\\", "USB\\", "SD\\", "ACPI\\")):
+            return True
+        return False
 
     def get_network_interfaces(self):
         data = {
@@ -3662,6 +3926,7 @@ class HardwareCollector:
         reg_speeds = self._get_network_adapter_registry_speeds()
         runtime_adapters = self._get_adapter_runtime_speeds()
 
+        per_nic_traffic = {}
         if psutil:
             try:
                 io = psutil.net_io_counters()
@@ -3670,20 +3935,27 @@ class HardwareCollector:
             except Exception:
                 pass
 
-            # Detailed Wi-Fi Telemetry
             try:
                 per_nic_io = psutil.net_io_counters(pernic=True)
                 per_nic_stats = psutil.net_if_stats()
                 for name, io_stat in per_nic_io.items():
-                    if any(w in name.lower() for w in ["wi-fi", "wlan", "wireless"]):
-                        st = per_nic_stats.get(name)
+                    st = per_nic_stats.get(name)
+                    tot = io_stat.bytes_sent + io_stat.bytes_recv
+                    per_nic_traffic[name.lower()] = {
+                        "bytesSent": io_stat.bytes_sent,
+                        "bytesRecv": io_stat.bytes_recv,
+                        "totalBytes": tot,
+                        "sentFormatted": format_bytes(io_stat.bytes_sent),
+                        "recvFormatted": format_bytes(io_stat.bytes_recv),
+                        "totalFormatted": format_bytes(tot),
+                        "packetsSent": io_stat.packets_sent,
+                        "packetsRecv": io_stat.packets_recv,
+                    }
+                    if data["wifi"] is None and any(w in name.lower() for w in ["wi-fi", "wlan", "wireless"]):
                         speed = st.speed if st else 0
                         is_up = st.isup if st else True
-                        tot = io_stat.bytes_sent + io_stat.bytes_recv
-
-                        # Prefer precise netsh link rate when available
                         link_rate = wlan_info.get("receiveRateMbps") or wlan_info.get("transmitRateMbps") or speed
-                        wifi_obj = {
+                        data["wifi"] = {
                             "interface": name,
                             "connected": is_up,
                             "speedMbps": link_rate,
@@ -3706,8 +3978,26 @@ class HardwareCollector:
                             "supportedProtocols": wlan_info.get("supportedProtocols"),
                             "supportedBandwidths": wlan_info.get("supportedBandwidths"),
                         }
-                        data["wifi"] = wifi_obj
-                        break
+            except Exception:
+                pass
+
+        win32_adapters = {}
+        if self.wmi_client:
+            try:
+                for na in self.wmi_client.Win32_NetworkAdapter():
+                    desc = (getattr(na, "Description", "") or getattr(na, "Name", "") or "").strip()
+                    if not desc:
+                        continue
+                    win32_adapters[desc.lower()] = {
+                        "name": (getattr(na, "NetConnectionID", "") or "").strip(),
+                        "manufacturer": (getattr(na, "Manufacturer", "") or "").strip(),
+                        "pnpDeviceId": (getattr(na, "PNPDeviceID", "") or "").strip(),
+                        "physicalAdapter": getattr(na, "PhysicalAdapter", None),
+                        "netConnectionStatus": getattr(na, "NetConnectionStatus", None),
+                        "macAddress": (getattr(na, "MACAddress", "") or "").strip(),
+                        "maxSpeed": getattr(na, "MaxSpeed", None),
+                        "speed": getattr(na, "Speed", None),
+                    }
             except Exception:
                 pass
 
@@ -3729,68 +4019,124 @@ class HardwareCollector:
                     ipv6 = [ip for ip in ips if ":" in ip]
 
                     rt = runtime_adapters.get(desc_low, {})
-                    ctrl_max = reg_speeds.get(desc_low)
-                    is_eth = ("ethernet" in desc_low or "pci" in rt.get("pnpDeviceId", "").lower()) and not any(w in desc_low for w in ["wi-fi", "wireless", "wlan"])
+                    w32 = win32_adapters.get(desc_low, {})
+                    pnp_id = rt.get("pnpDeviceId") or w32.get("pnpDeviceId", "")
+                    manufacturer = w32.get("manufacturer", "")
+                    driver_provider = rt.get("driverProvider", "")
+                    adapter_name = rt.get("name") or w32.get("name", "")
+                    is_virtual = self._is_virtual_network_adapter(desc, pnp_id, rt, w32.get("physicalAdapter"))
+                    is_conn = rt.get("connected", w32.get("netConnectionStatus") == 2)
+                    ctrl_max = reg_speeds.get(desc_low) or self._format_speed_bps(w32.get("maxSpeed"))
+                    is_eth = ("ethernet" in desc_low or "pci" in pnp_id.lower()) and not any(w in desc_low for w in ["wi-fi", "wireless", "wlan"])
+                    traffic = per_nic_traffic.get(adapter_name.lower(), {}) if adapter_name else {}
 
                     data["interfaces"].append({
                         "description": desc,
-                        "adapterName": rt.get("name", ""),
-                        "macAddress": mac,
-                        "ipv4": ipv4[0] if ipv4 else "N/A",
+                        "adapterName": adapter_name,
+                        "manufacturer": manufacturer,
+                        "driverProvider": driver_provider,
+                        "pnpDeviceId": pnp_id,
+                        "isVirtual": is_virtual,
+                        "adapterCategory": "virtual" if is_virtual else "hardware",
+                        "macAddress": mac or w32.get("macAddress") or rt.get("macAddress") or "N/A",
+                        "ipv4": ipv4[0] if ipv4 else ("N/A" if is_conn else "Disconnected"),
                         "ipv6": ipv6[0] if ipv6 else "N/A",
                         "subnetMask": subnets[0] if subnets else "N/A",
                         "defaultGateway": gateways[0] if gateways else "N/A",
                         "dnsServers": dns,
                         "dhcpEnabled": bool(dhcp),
-                        "connected": rt.get("connected", True),
+                        "connected": is_conn,
                         "controllerMaxSpeed": ctrl_max,
-                        "currentLinkSpeed": rt.get("currentLinkSpeed"),
+                        "currentLinkSpeed": rt.get("currentLinkSpeed") or ("Disconnected" if not is_conn else "N/A"),
                         "isEthernet": is_eth,
+                        "traffic": traffic if (is_conn and traffic) else None,
                     })
             except Exception:
                 pass
 
-        # Also include physical Ethernet controllers even when disconnected (IPEnabled=False)
-        try:
-            if self.wmi_client:
-                for na in self.wmi_client.Win32_NetworkAdapter(PhysicalAdapter=True):
-                    desc = (getattr(na, "Name", "") or getattr(na, "Description", "") or "").strip()
-                    desc_low = desc.lower()
-                    if not desc or desc_low in seen_descs:
-                        continue
-                    pnp_id = (getattr(na, "PNPDeviceID", "") or "").upper()
-                    # Only include hardware PCI/USB Ethernet adapters (skip virtual/Bluetooth adapters)
-                    if not (pnp_id.startswith("PCI\\") or pnp_id.startswith("USB\\")):
-                        continue
-                    if any(w in desc_low for w in ["wi-fi", "wireless", "wlan", "bluetooth"]):
-                        continue
-                    seen_descs.add(desc_low)
-                    rt = runtime_adapters.get(desc_low, {})
-                    ctrl_max = reg_speeds.get(desc_low) or self._format_speed_bps(getattr(na, "MaxSpeed", None))
-                    raw_mac = (getattr(na, "MACAddress", "") or rt.get("macAddress", "") or "").strip()
-                    conn_status = getattr(na, "NetConnectionStatus", None)
-                    is_connected = rt.get("connected", conn_status == 2)
-                    cur_link = rt.get("currentLinkSpeed")
-                    if not cur_link:
-                        cur_link = self._format_speed_bps(getattr(na, "Speed", None)) if is_connected else "Disconnected (0 Mbps)"
+        # Include disconnected or non-IPEnabled hardware & real virtual adapters from MSFT_NetAdapter / Win32_NetworkAdapter
+        noise_keywords = (
+            "wan miniport", "kernel debug", "loopback", "qos packet",
+            "lightweight filter", "wfp ", "native wifi filter", "virtual switch"
+        )
+        all_candidates = {}
+        for desc_low, rt in runtime_adapters.items():
+            all_candidates[desc_low] = rt.get("description", desc_low)
+        for desc_low, w32 in win32_adapters.items():
+            if desc_low not in all_candidates:
+                all_candidates[desc_low] = desc_low
 
-                    data["interfaces"].append({
-                        "description": desc,
-                        "adapterName": (getattr(na, "NetConnectionID", "") or rt.get("name", "") or "Ethernet").strip(),
-                        "macAddress": raw_mac or "N/A",
-                        "ipv4": "Disconnected",
-                        "ipv6": "N/A",
-                        "subnetMask": "N/A",
-                        "defaultGateway": "N/A",
-                        "dnsServers": [],
-                        "dhcpEnabled": True,
-                        "connected": is_connected,
-                        "controllerMaxSpeed": ctrl_max,
-                        "currentLinkSpeed": cur_link,
-                        "isEthernet": True,
-                    })
-        except Exception:
-            pass
+        for desc_low, orig_desc in all_candidates.items():
+            if desc_low in seen_descs:
+                continue
+            if any(nk in desc_low for nk in noise_keywords):
+                continue
+
+            rt = runtime_adapters.get(desc_low, {})
+            w32 = win32_adapters.get(desc_low, {})
+            if rt.get("isHidden") and not rt.get("connected"):
+                continue
+
+            desc = rt.get("description") or orig_desc
+            pnp_id = rt.get("pnpDeviceId") or w32.get("pnpDeviceId", "")
+            manufacturer = w32.get("manufacturer", "")
+            driver_provider = rt.get("driverProvider", "")
+            adapter_name = rt.get("name") or w32.get("name", "")
+            is_virtual = self._is_virtual_network_adapter(desc, pnp_id, rt, w32.get("physicalAdapter"))
+
+            # For non-IPEnabled entries, include all hardware PCI/USB adapters and known virtual adapters present in MSFT_NetAdapter
+            if not rt and not pnp_id.upper().startswith(("PCI\\", "USB\\")):
+                continue
+
+            seen_descs.add(desc_low)
+            ctrl_max = reg_speeds.get(desc_low) or self._format_speed_bps(w32.get("maxSpeed"))
+            raw_mac = (w32.get("macAddress") or rt.get("macAddress") or "").strip()
+            conn_status = w32.get("netConnectionStatus")
+            is_connected = rt.get("connected", conn_status == 2)
+            cur_link = rt.get("currentLinkSpeed")
+            if not cur_link:
+                cur_link = self._format_speed_bps(w32.get("speed")) if is_connected else "Disconnected"
+            is_eth = ("ethernet" in desc_low or "pci" in pnp_id.lower()) and not any(w in desc_low for w in ["wi-fi", "wireless", "wlan"])
+            traffic = per_nic_traffic.get(adapter_name.lower(), {}) if adapter_name else {}
+
+            data["interfaces"].append({
+                "description": desc,
+                "adapterName": adapter_name or ("Virtual Adapter" if is_virtual else "Network Adapter"),
+                "manufacturer": manufacturer,
+                "driverProvider": driver_provider,
+                "pnpDeviceId": pnp_id,
+                "isVirtual": is_virtual,
+                "adapterCategory": "virtual" if is_virtual else "hardware",
+                "macAddress": raw_mac or "N/A",
+                "ipv4": "Disconnected" if not is_connected else "N/A",
+                "ipv6": "N/A",
+                "subnetMask": "N/A",
+                "defaultGateway": "N/A",
+                "dnsServers": [],
+                "dhcpEnabled": True,
+                "connected": is_connected,
+                "controllerMaxSpeed": ctrl_max,
+                "currentLinkSpeed": cur_link,
+                "isEthernet": is_eth,
+                "traffic": traffic if (is_connected and traffic) else None,
+            })
+
+        # Sort: Hardware first (connected first), then Virtual (connected first)
+        data["interfaces"].sort(key=lambda x: (1 if x.get("isVirtual") else 0, 0 if x.get("connected") else 1, x.get("description", "").lower()))
+
+        # Enrich Wi-Fi summary object with hardware description/manufacturer/PnP ID for vendor logo matching
+        if data["wifi"]:
+            wifi_if_low = (data["wifi"].get("interface") or "").lower()
+            for nic in data["interfaces"]:
+                if not nic.get("isVirtual") and (
+                    (nic.get("adapterName") or "").lower() == wifi_if_low
+                    or any(w in (nic.get("description") or "").lower() for w in ["wi-fi", "wireless", "wlan"])
+                ):
+                    data["wifi"]["description"] = nic.get("description", "")
+                    data["wifi"]["manufacturer"] = nic.get("manufacturer", "")
+                    data["wifi"]["driverProvider"] = nic.get("driverProvider", "")
+                    data["wifi"]["pnpDeviceId"] = nic.get("pnpDeviceId", "")
+                    break
 
         return data
 
@@ -4434,6 +4780,82 @@ class HardwareCollector:
             pass
         return info
 
+    @staticmethod
+    def _normalize_battery_date(raw_val):
+        """Normalizes valid battery date strings (ISO, CIM YYYYMMDD, or MM/DD/YYYY) to YYYY-MM-DD, returning None for empty/invalid dates."""
+        if not raw_val:
+            return None
+        s = str(raw_val).strip()
+        if not s or s in ("0", "-", "N/A", "Unknown"):
+            return None
+        m_iso = re.match(r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})", s)
+        if m_iso:
+            y, m, d = int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))
+            if 1995 <= y <= 2100 and 1 <= m <= 12 and 1 <= d <= 31:
+                return f"{y:04d}-{m:02d}-{d:02d}"
+            return None
+        m_cim = re.match(r"^(\d{4})(\d{2})(\d{2})", s)
+        if m_cim:
+            y, m, d = int(m_cim.group(1)), int(m_cim.group(2)), int(m_cim.group(3))
+            if 1995 <= y <= 2100 and 1 <= m <= 12 and 1 <= d <= 31:
+                return f"{y:04d}-{m:02d}-{d:02d}"
+            return None
+        m_us = re.match(r"^(\d{1,2})[-/](\d{1,2})[-/](\d{4})", s)
+        if m_us:
+            m, d, y = int(m_us.group(1)), int(m_us.group(2)), int(m_us.group(3))
+            if 1995 <= y <= 2100 and 1 <= m <= 12 and 1 <= d <= 31:
+                return f"{y:04d}-{m:02d}-{d:02d}"
+            return None
+        return None
+
+    def _query_oem_battery_dates(self):
+        """Checks OEM-specific WMI/registry stores (Lenovo PWRMGRV, Dell DCIM) for real battery manufacture/first-use dates."""
+        mfg_date = None
+        first_use = None
+
+        # Lenovo Power Manager / Vantage Battery Driver registry data
+        for root_path in (r"SOFTWARE\Lenovo\PWRMGRV\Data", r"SOFTWARE\WOW6432Node\Lenovo\PWRMGRV\Data"):
+            try:
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, root_path) as base_k:
+                    i = 0
+                    while True:
+                        try:
+                            sub_name = winreg.EnumKey(base_k, i)
+                            i += 1
+                            with winreg.OpenKey(base_k, sub_name) as sk:
+                                for val_name in ("ManufactureDate", "ManufacturedDate"):
+                                    if not mfg_date:
+                                        try:
+                                            v, _ = winreg.QueryValueEx(sk, val_name)
+                                            mfg_date = self._normalize_battery_date(v)
+                                        except OSError:
+                                            pass
+                                for val_name in ("FirstUsedDate", "FirstUseDate"):
+                                    if not first_use:
+                                        try:
+                                            v, _ = winreg.QueryValueEx(sk, val_name)
+                                            first_use = self._normalize_battery_date(v)
+                                        except OSError:
+                                            pass
+                        except OSError:
+                            break
+            except OSError:
+                pass
+
+        # Dell DCIM_Battery WMI
+        if not mfg_date:
+            try:
+                dell_wmi = wmi.WMI(namespace="root/dcim/sysman")
+                for b in dell_wmi.DCIM_Battery():
+                    md = self._normalize_battery_date(getattr(b, "ManufactureDate", None))
+                    if md:
+                        mfg_date = md
+                        break
+            except Exception:
+                pass
+
+        return mfg_date, first_use
+
     def get_battery_details(self):
         """Comprehensive battery diagnostics including health, dates, manufacturer, cycles, power rate, voltage, temperature, and powercfg history."""
         data = {
@@ -4722,9 +5144,13 @@ class HardwareCollector:
                                 if norm_c:
                                     data["chemistry"] = norm_c
                             elif c_name == "ManufactureDate" and not data["manufactureDate"]:
-                                data["manufactureDate"] = text
+                                norm_d = self._normalize_battery_date(text)
+                                if norm_d:
+                                    data["manufactureDate"] = norm_d
                             elif c_name == "FirstUse" and not data["firstUseDate"]:
-                                data["firstUseDate"] = text
+                                norm_d = self._normalize_battery_date(text)
+                                if norm_d:
+                                    data["firstUseDate"] = norm_d
                     elif t_name == "RuntimeEstimates":
                         for sub in elem:
                             s_name = sub.tag.split("}")[-1] if "}" in sub.tag else sub.tag
@@ -4866,29 +5292,23 @@ class HardwareCollector:
         else:
             data["cycleCountDisplay"] = "N/A"
 
-        # 7. Fallback dates from powercfg history, BIOS release date and OS install date
-        if not data["firstUseDate"] and earliest_history_date:
-            data["firstUseDate"] = earliest_history_date
-
+        # 7. Real Windows / SMBIOS / OEM battery date sources only (never fabricate from BIOS/OS dates)
         if not data["manufactureDate"] and self.wmi_client:
             try:
-                for bios in self.wmi_client.Win32_BIOS():
-                    if bios.ReleaseDate:
-                        rd = str(bios.ReleaseDate)
-                        if len(rd) >= 8:
-                            data["manufactureDate"] = f"{rd[0:4]}-{rd[4:6]}-{rd[6:8]}"
+                for pb in self.wmi_client.Win32_PortableBattery():
+                    md = self._normalize_battery_date(getattr(pb, "ManufactureDate", None))
+                    if md:
+                        data["manufactureDate"] = md
+                        break
             except Exception:
                 pass
 
-        if not data["firstUseDate"] and self.wmi_client:
-            try:
-                for os_info in self.wmi_client.Win32_OperatingSystem():
-                    if os_info.InstallDate:
-                        id_str = str(os_info.InstallDate)
-                        if len(id_str) >= 8:
-                            data["firstUseDate"] = f"{id_str[0:4]}-{id_str[4:6]}-{id_str[6:8]}"
-            except Exception:
-                pass
+        if (not data["manufactureDate"] or not data["firstUseDate"]):
+            oem_mfg, oem_first = self._query_oem_battery_dates()
+            if not data["manufactureDate"] and oem_mfg:
+                data["manufactureDate"] = oem_mfg
+            if not data["firstUseDate"] and oem_first:
+                data["firstUseDate"] = oem_first
 
         # 8. Conservation Mode / Battery Threshold Detection
         try:

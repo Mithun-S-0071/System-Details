@@ -1432,3 +1432,13 @@ body {
     animation: spin 2s linear infinite;
     display: inline-block;
 }
+
+.net-vendor-logo {
+    height: 22px;
+    width: auto;
+    max-width: 120px;
+    object-fit: contain;
+    flex-shrink: 0;
+    vertical-align: middle;
+    margin-right: 10px;
+}

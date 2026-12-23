@@ -23,9 +23,7 @@
                 </div>
             </div>
             <div class="init-meta">
-                <div class="init-tag">DIAGNOSTIC ENGINE 2.0</div>
                 <h2 class="init-title">INITIALIZING HARDWARE</h2>
-                <p class="init-subtitle">Interrogating Motherboard, Telemetry Registers & Sensors</p>
                 <div class="init-progress-bar">
                     <div class="init-progress-fill" id="initProgressFill"></div>
                 </div>
@@ -533,7 +531,7 @@
                     <!-- Wi-Fi Telemetry & Usage Card -->
                     <div class="card" id="wifiUsageCard" style="margin-bottom: 20px;">
                         <div class="card-header">
-                            <span class="card-title">📡 Wi-Fi Live Telemetry & Data Usage</span>
+                            <span class="card-title" id="wifiCardTitle">📡 Wi-Fi Live Telemetry & Data Usage</span>
                             <div style="display: flex; gap: 8px; align-items: center;">
                                 <span class="card-badge" id="badgeWifiState">Connected</span>
                                 <span class="card-badge" id="badgeWifiSpeed">-- Mbps</span>
@@ -591,10 +589,21 @@
 
                     <div class="card" style="margin-bottom: 20px;">
                         <div class="card-header">
-                            <span class="card-title">🌐 Active Network Adapters</span>
-                            <span class="card-badge" id="badgeNetTraffic">-- KB/s</span>
+                            <span class="card-title">🔌 Hardware Network Adapters</span>
+                            <div style="display: flex; gap: 8px; align-items: center;">
+                                <span class="card-badge" id="badgeHwAdaptersCount">-- Adapters</span>
+                                <span class="card-badge" id="badgeNetTraffic">-- KB/s</span>
+                            </div>
                         </div>
-                        <div id="networkAdaptersList" class="grid-row"></div>
+                        <div id="hardwareNetworkAdaptersList" class="grid-row"></div>
+                    </div>
+
+                    <div class="card" id="virtualAdaptersCard" style="margin-bottom: 20px;">
+                        <div class="card-header">
+                            <span class="card-title">🧩 Virtual Network Adapters</span>
+                            <span class="card-badge" id="badgeVirtAdaptersCount">-- Adapters</span>
+                        </div>
+                        <div id="virtualNetworkAdaptersList" class="grid-row"></div>
                     </div>
                 </section>
 
