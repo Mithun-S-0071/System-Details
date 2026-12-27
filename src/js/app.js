@@ -547,7 +547,8 @@ function renderMemoryModules(modules) {
     if (!container) return;
     container.innerHTML = '';
 
-    if (badge) badge.textContent = `${modules.length} Installed`;
+    const totalSlots = systemData?.memory?.totalSlots || modules.length;
+    if (badge) badge.textContent = `${modules.length} of ${totalSlots} Slots`;
 
     if (modules.length === 0) {
         container.innerHTML = '<div style="color: var(--text-muted); font-size: 13px;">No memory module details returned by BIOS.</div>';
@@ -1070,6 +1071,11 @@ function renderGraphics(gpus, displays) {
                         <span class="spec-label">Native Resolution</span>
                         <span class="spec-val">${d.resolution || 'N/A'}</span>
                     </div>
+                    ${d.refreshRate ? `
+                    <div class="spec-row">
+                        <span class="spec-label">Refresh Rate</span>
+                        <span class="spec-val" style="color: var(--accent-cyan); font-weight: 600;">${d.refreshRate}</span>
+                    </div>` : ''}
                     ${d.screenSize ? `
                     <div class="spec-row">
                         <span class="spec-label">Physical Screen Size</span>

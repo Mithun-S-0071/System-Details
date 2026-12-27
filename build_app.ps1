@@ -19,7 +19,7 @@ if (Test-Path $nsisDir) { $env:Path = "$nsisDir;$env:Path" }
 $progNsis = "C:\Program Files (x86)\NSIS"
 if (Test-Path $progNsis) { $env:Path = "$progNsis;$env:Path" }
 
-$appVersion = "1.1.2"
+$appVersion = "1.2.0"
 if ((Get-Content ".\Cargo.toml" -Raw) -match 'version\s*=\s*"([^"]+)"') {
     $appVersion = $Matches[1]
 }

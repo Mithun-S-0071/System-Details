@@ -478,7 +478,7 @@ class NvidiaNvmlMonitor:
         return results
 
 
-def get_cpu_codename(cpu_name=""):
+def get_cpu_codename(cpu_name="", cpu_identifier=""):
     """
     Accurately maps AMD and Intel processors to their microarchitecture family code name.
     Examples:
@@ -486,11 +486,13 @@ def get_cpu_codename(cpu_name=""):
       - AMD Ryzen 7 7840HS -> "Phoenix" (Zen 4)
       - AMD Ryzen 5 2500U -> "Raven Ridge" (Zen)
       - Intel Core Ultra 7 155H -> "Meteor Lake"
+      - Intel Core 5 210H -> "Raptor Lake Refresh"
       - Intel Core i7-13700H -> "Raptor Lake"
     """
-    if not cpu_name:
+    if not cpu_name and not cpu_identifier:
         return "Standard"
-    name = cpu_name.upper().strip()
+    name = (cpu_name or "").upper().strip()
+    ident = (cpu_identifier or "").upper().strip()
 
     # AMD Processors
     if any(k in name for k in ["AMD", "RYZEN", "EPYC", "THREADRIPPER", "ATHLON", "AUTHENTICAMD", "FAMILY 25", "FAMILY 23", "FAMILY 26"]):
@@ -519,10 +521,12 @@ def get_cpu_codename(cpu_name=""):
         return "Zen Family"
 
     # Intel Processors
-    if any(k in name for k in ["INTEL", "CORE", "XEON", "CELERON", "PENTIUM"]):
+    if any(k in name for k in ["INTEL", "CORE", "XEON", "CELERON", "PENTIUM"]) or "GENUINEINTEL" in ident or "INTEL64" in ident:
         if re.search(r'\bULTRA\s+[3579]\s+2\d\d[V]\b', name) or "LUNAR LAKE" in name: return "Lunar Lake"
-        if re.search(r'\bULTRA\s+[3579]\s+2\d\d[KSHT]?\b', name) or "ARROW LAKE" in name: return "Arrow Lake"
+        if re.search(r'\bULTRA\s+[3579]\s+2\d\d[KSHTU]?\b', name) or "ARROW LAKE" in name: return "Arrow Lake"
         if re.search(r'\bULTRA\s+[3579]\s+1\d\d[A-Z0-9]*\b', name) or "METEOR LAKE" in name: return "Meteor Lake"
+        # Intel Core Series 1 & Series 2 (non-Ultra, e.g. Core 5 210H, Core 7 150U) are Raptor Lake Refresh
+        if re.search(r'\bCORE(?:\(TM\))?\s+[3579]\s+[12]\d\d[HU]\b', name): return "Raptor Lake Refresh"
         if re.search(r'\b14\d{3}[A-Z0-9]*\b', name): return "Raptor Lake Refresh"
         if re.search(r'\b13\d{3}[A-Z0-9]*\b', name): return "Raptor Lake"
         if re.search(r'\b12\d{3}[A-Z0-9]*\b', name): return "Alder Lake"
@@ -535,6 +539,16 @@ def get_cpu_codename(cpu_name=""):
         if re.search(r'\b8\d{3}[A-Z0-9]*\b', name): return "Coffee Lake"
         if re.search(r'\b7\d{3}[A-Z0-9]*\b', name): return "Kaby Lake"
         if re.search(r'\b6\d{3}[A-Z0-9]*\b', name): return "Skylake"
+        # CPUID Family 6 Model fallback
+        m_mod = re.search(r'FAMILY\s+6\s+MODEL\s+(\d+)', ident)
+        if m_mod:
+            model = int(m_mod.group(1))
+            if model in (183, 186, 191): return "Raptor Lake"
+            if model in (151, 154): return "Alder Lake"
+            if model in (170, 172): return "Meteor Lake"
+            if model == 189: return "Lunar Lake"
+            if model in (197, 198): return "Arrow Lake"
+            if model in (140, 141, 167): return "Tiger Lake"
         return "Core Architecture"
 
     return "Standard"
@@ -1084,6 +1098,17 @@ CPU_CLOCK_SPECS = {
     r"245K\b": (4200, 5200),
     r"265K\b": (3900, 5500),
     r"285K\b": (3700, 5700),
+    # Intel Core Series 1 & Series 2 (Raptor Lake Refresh)
+    r"100U\b": (1200, 4700),
+    r"120U\b": (1400, 5000),
+    r"150U\b": (1800, 5400),
+    r"220U\b": (1400, 5000),
+    r"250U\b": (1800, 5400),
+    r"210H\b": (2200, 4800),
+    r"220H\b": (2700, 4900),
+    r"240H\b": (2500, 5200),
+    r"250H\b": (2400, 5400),
+    r"270H\b": (2700, 5800),
 }
 
 
@@ -1111,7 +1136,11 @@ def resolve_cpu_clocks(cpu_name, wmi_max_clock, wmi_curr_clock):
             boost_mhz = spec_boost
             break
 
-    # 3. Read registry ~MHz for hardware base frequency if still not found
+    # 3. Prefer SMBIOS MaxClockSpeed (nominal base clock in Windows SMBIOS Type 4) before ~MHz TSC
+    if base_mhz == 0 and wmi_max_clock and wmi_max_clock > 0:
+        base_mhz = int(wmi_max_clock)
+
+    # 4. Read registry ~MHz for hardware base frequency if still not found
     if base_mhz == 0:
         try:
             import winreg
@@ -1121,10 +1150,6 @@ def resolve_cpu_clocks(cpu_name, wmi_max_clock, wmi_curr_clock):
                     base_mhz = int(round(mhz_reg, -1))
         except Exception:
             pass
-
-    # 4. Fallback base clock to SMBIOS MaxClockSpeed (which is the nominal base clock in Windows SMBIOS Type 4)
-    if base_mhz == 0 and wmi_max_clock and wmi_max_clock > 0:
-        base_mhz = int(wmi_max_clock)
 
     # 5. Fallback boost clock
     if boost_mhz == 0:
@@ -1529,12 +1554,19 @@ class HardwareCollector:
         }
 
         # Instant CPUID Brand String from Windows Registry
+        cpu_identifier = ""
         try:
             import winreg
             with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
                 p_name, _ = winreg.QueryValueEx(key, "ProcessorNameString")
                 if p_name and p_name.strip():
                     data["name"] = p_name.strip()
+                try:
+                    ident_val, _ = winreg.QueryValueEx(key, "Identifier")
+                    if ident_val:
+                        cpu_identifier = str(ident_val).strip()
+                except Exception:
+                    pass
                 try:
                     mhz, _ = winreg.QueryValueEx(key, "~MHz")
                     if mhz and isinstance(mhz, int) and mhz > 0 and data["baseClockMHz"] == 0:
@@ -1577,6 +1609,8 @@ class HardwareCollector:
                     data["maxClockMHz"] = m_clk
                     data["l2CacheKB"] = cpu.L2CacheSize or 0
                     data["l3CacheKB"] = cpu.L3CacheSize or 0
+                    if getattr(cpu, "Caption", None) and not cpu_identifier:
+                        cpu_identifier = str(cpu.Caption).strip()
                     if getattr(cpu, "VirtualizationFirmwareEnabled", False) or getattr(cpu, "VMMonitorModeExtensions", False):
                         virt_firmware_enabled = True
                     break
@@ -1609,9 +1643,66 @@ class HardwareCollector:
             data["baseClockMHz"] = b_clk
             data["maxClockMHz"] = m_clk
 
-        data["codeName"] = get_cpu_codename(data["name"])
+        data["codeName"] = get_cpu_codename(data["name"], cpu_identifier)
         data["virtualizationFirmwareEnabled"] = virt_firmware_enabled
         return data
+
+    def _resolve_ram_manufacturer(self, raw_mfr, part_number=""):
+        """Resolves JEDEC JEP106 hex IDs and common RAM part-number prefixes to vendor names."""
+        mfr = (raw_mfr or "").strip()
+        part = (part_number or "").strip().upper()
+        jedec_map = {
+            "0X108F": "Essencore (KLEVV)",
+            "108F": "Essencore (KLEVV)",
+            "0X802C": "Micron",
+            "802C": "Micron",
+            "0X80AD": "SK Hynix",
+            "80AD": "SK Hynix",
+            "0X02C8": "SK Hynix",
+            "0X80CE": "Samsung",
+            "80CE": "Samsung",
+            "0X0198": "Kingston",
+            "0198": "Kingston",
+            "0X04CB": "ADATA",
+            "04CB": "ADATA",
+            "0X029E": "Corsair",
+            "029E": "Corsair",
+            "0X04CD": "G.Skill",
+            "04CD": "G.Skill",
+            "0X059B": "Crucial",
+            "0X859B": "Crucial",
+            "0X014F": "Transcend",
+            "0X0215": "Team Group",
+            "0X04EF": "Team Group",
+            "0X86D3": "Biwin",
+            "0X8A91": "Lexar",
+            "0X017A": "Apacer",
+            "0X01BA": "PNY",
+            "0X0710": "Kingmax",
+        }
+        m_upper = mfr.upper()
+        if m_upper in jedec_map:
+            return jedec_map[m_upper]
+        if not mfr or m_upper in ("UNKNOWN", "UNDEFINED", "NOT SPECIFIED", "0000", "0X0000") or re.fullmatch(r"0X[0-9A-F]{4}", m_upper):
+            if part.startswith(("ED4", "KD4", "KD5", "IM4", "IM5")):
+                return "Essencore (KLEVV)"
+            if part.startswith(("M471", "M378", "M425", "M323")):
+                return "Samsung"
+            if part.startswith(("HMA", "HMC", "HMAA", "HMCG")):
+                return "SK Hynix"
+            if part.startswith(("MTA", "MTC")):
+                return "Micron"
+            if part.startswith("CT"):
+                return "Crucial"
+            if part.startswith(("KVR", "KF", "KSM")):
+                return "Kingston"
+            if part.startswith(("CMK", "CMW", "CMSX")):
+                return "Corsair"
+            if part.startswith(("AD4", "AD5", "AO")):
+                return "ADATA"
+            if part.startswith("F4-") or part.startswith("F5-"):
+                return "G.Skill"
+        return mfr or "Unknown"
 
     def get_memory_details(self):
         data = {
@@ -1725,14 +1816,16 @@ class HardwareCollector:
                         cap = raw_modules[idx]["sizeMB"] * 1024 * 1024
 
                     data["formFactor"] = form_factor
+                    part_clean = (mem.PartNumber or "").strip()
+                    mfr_clean = self._resolve_ram_manufacturer(mem.Manufacturer, part_clean)
                     data["modules"].append({
                         "bankLabel": (mem.BankLabel or "").strip(),
                         "deviceLocator": (mem.DeviceLocator or f"DIMM {idx}").strip(),
                         "capacityBytes": cap,
                         "capacityFormatted": format_bytes(cap),
                         "speedMHz": speed,
-                        "manufacturer": (mem.Manufacturer or "Unknown").strip(),
-                        "partNumber": (mem.PartNumber or "").strip(),
+                        "manufacturer": mfr_clean,
+                        "partNumber": part_clean,
                         "serialNumber": (mem.SerialNumber or "").strip(),
                         "formFactor": form_factor,
                         "memoryType": mem_type_str
@@ -1744,14 +1837,16 @@ class HardwareCollector:
         if not data["modules"] and raw_modules:
             for m in raw_modules:
                 cap_bytes = m["sizeMB"] * 1024 * 1024
+                part_clean = m.get("partNumber", "")
+                mfr_clean = self._resolve_ram_manufacturer(m.get("manufacturer", "Unknown"), part_clean)
                 data["modules"].append({
                     "bankLabel": m.get("bank", "Channel"),
                     "deviceLocator": m.get("slot", "DIMM"),
                     "capacityBytes": cap_bytes,
                     "capacityFormatted": format_bytes(cap_bytes),
                     "speedMHz": m.get("speedMHz", 0),
-                    "manufacturer": m.get("manufacturer", "Unknown"),
-                    "partNumber": m.get("partNumber", ""),
+                    "manufacturer": mfr_clean,
+                    "partNumber": part_clean,
                     "serialNumber": m.get("serialNumber", ""),
                     "formFactor": m.get("formFactor", "SO-DIMM"),
                     "memoryType": m.get("type", "DDR5")
@@ -1761,6 +1856,13 @@ class HardwareCollector:
         data["usedSlots"] = len(data["modules"])
         if data["totalSlots"] < data["usedSlots"]:
             data["totalSlots"] = data["usedSlots"]
+
+        hw_bytes = sum(m.get("capacityBytes", 0) for m in data["modules"])
+        data["hardwareTotalBytes"] = hw_bytes
+        if hw_bytes > 0:
+            data["hardwareTotalFormatted"] = format_bytes(hw_bytes)
+            if data["totalBytes"] > 0 and hw_bytes > data["totalBytes"] + 64 * 1024 * 1024:
+                data["totalFormatted"] = f"{format_bytes(hw_bytes)} ({format_bytes(data['totalBytes'])} Usable)"
 
         return data
 
@@ -3266,6 +3368,75 @@ class HardwareCollector:
             16: "Indirect Wired",
         }
 
+        # Query active Windows display modes via EnumDisplaySettingsW for exact refresh rates
+        active_modes = []
+        try:
+            class DEVMODEW(ctypes.Structure):
+                _fields_ = [
+                    ("dmDeviceName", wintypes.WCHAR * 32),
+                    ("dmSpecVersion", wintypes.WORD),
+                    ("dmDriverVersion", wintypes.WORD),
+                    ("dmSize", wintypes.WORD),
+                    ("dmDriverExtra", wintypes.WORD),
+                    ("dmFields", wintypes.DWORD),
+                    ("dmPositionX", ctypes.c_long),
+                    ("dmPositionY", ctypes.c_long),
+                    ("dmDisplayOrientation", wintypes.DWORD),
+                    ("dmDisplayFixedOutput", wintypes.DWORD),
+                    ("dmColor", ctypes.c_short),
+                    ("dmDuplex", ctypes.c_short),
+                    ("dmYResolution", ctypes.c_short),
+                    ("dmTTOption", ctypes.c_short),
+                    ("dmCollate", ctypes.c_short),
+                    ("dmFormName", wintypes.WCHAR * 32),
+                    ("dmLogPixels", wintypes.WORD),
+                    ("dmBitsPerPel", wintypes.DWORD),
+                    ("dmPelsWidth", wintypes.DWORD),
+                    ("dmPelsHeight", wintypes.DWORD),
+                    ("dmDisplayFlags", wintypes.DWORD),
+                    ("dmDisplayFrequency", wintypes.DWORD),
+                ]
+            class DISPLAY_DEVICEW(ctypes.Structure):
+                _fields_ = [
+                    ("cb", wintypes.DWORD),
+                    ("DeviceName", wintypes.WCHAR * 32),
+                    ("DeviceString", wintypes.WCHAR * 128),
+                    ("StateFlags", wintypes.DWORD),
+                    ("DeviceID", wintypes.WCHAR * 128),
+                    ("DeviceKey", wintypes.WCHAR * 128),
+                ]
+            user32 = ctypes.windll.user32
+            dev_idx = 0
+            while dev_idx < 16:
+                dd = DISPLAY_DEVICEW()
+                dd.cb = ctypes.sizeof(DISPLAY_DEVICEW)
+                if not user32.EnumDisplayDevicesW(None, dev_idx, ctypes.byref(dd), 0):
+                    break
+                if dd.StateFlags & 0x1:  # DISPLAY_DEVICE_ACTIVE
+                    dm = DEVMODEW()
+                    dm.dmSize = ctypes.sizeof(DEVMODEW)
+                    if user32.EnumDisplaySettingsW(dd.DeviceName, -1, ctypes.byref(dm)):
+                        if dm.dmDisplayFrequency > 0:
+                            active_modes.append({
+                                "width": dm.dmPelsWidth,
+                                "height": dm.dmPelsHeight,
+                                "hz": dm.dmDisplayFrequency,
+                                "primary": bool(dd.StateFlags & 0x4),
+                            })
+                dev_idx += 1
+        except Exception:
+            pass
+
+        w32_refresh_fallback = 0
+        if self.wmi_client:
+            try:
+                for vc in self.wmi_client.Win32_VideoController():
+                    rr = getattr(vc, "CurrentRefreshRate", 0) or 0
+                    if rr > w32_refresh_fallback:
+                        w32_refresh_fallback = int(rr)
+            except Exception:
+                pass
+
         for idx, mid in enumerate(wmi_edid_list):
             inst = (getattr(mid, "InstanceName", "") or "").strip()
             inst_low = inst.lower()
@@ -3321,6 +3492,16 @@ class HardwareCollector:
             wk = getattr(mid, "WeekOfManufacture", None)
             mfg_date = f"{yr} (Week {wk})" if yr and wk else (str(yr) if yr else None)
 
+            disp_hz = None
+            for am in active_modes:
+                if (res_w > 0 and res_h > 0 and am["width"] == res_w and am["height"] == res_h) or (len(active_modes) == 1):
+                    disp_hz = am["hz"]
+                    break
+            if disp_hz is None and idx < len(active_modes):
+                disp_hz = active_modes[idx]["hz"]
+            if disp_hz is None and is_internal and w32_refresh_fallback > 0:
+                disp_hz = w32_refresh_fallback
+
             displays.append({
                 "name": display_title,
                 "panelName": panel_name,
@@ -3330,6 +3511,7 @@ class HardwareCollector:
                 "displayType": "Internal Panel" if is_internal else "External Display",
                 "connectionType": conn_label,
                 "resolution": f"{res_w} x {res_h}" if (res_w > 0 and res_h > 0) else "Active Display",
+                "refreshRate": f"{disp_hz} Hz" if disp_hz else None,
                 "screenSize": diag_str,
                 "serialNumber": serial_wmi or parsed_edid["serial"] or None,
                 "manufactureDate": mfg_date,
@@ -3519,6 +3701,57 @@ class HardwareCollector:
         except Exception:
             pass
 
+        # 6b. Clevo / Acer Aspire / ControlCenter InsydeDCHU EC Fan Telemetry
+        try:
+            dchu_dll = getattr(self, "_insyde_dchu_dll", None)
+            if dchu_dll is None and not getattr(self, "_insyde_dchu_checked", False):
+                self._insyde_dchu_checked = True
+                for dll_cand in (
+                    r"C:\Program Files (x86)\ControlCenter\InsydeDCHU.dll",
+                    r"C:\Program Files (x86)\ControlCenter\DCHU\InsydeDCHU.dll",
+                    r"C:\Program Files\ControlCenter\InsydeDCHU.dll",
+                ):
+                    if os.path.exists(dll_cand):
+                        try:
+                            loaded = ctypes.WinDLL(dll_cand)
+                            loaded.GetDCHU_Data_Buffer.argtypes = [ctypes.c_int, ctypes.c_void_p]
+                            loaded.GetDCHU_Data_Buffer.restype = ctypes.c_int
+                            dchu_dll = loaded
+                            self._insyde_dchu_dll = loaded
+                        except Exception:
+                            dchu_dll = None
+                        break
+            if dchu_dll is not None:
+                buf = (ctypes.c_ubyte * 256)()
+                dchu_dll.GetDCHU_Data_Buffer(0x0C, buf)
+                f1_raw = (buf[2] << 8) | buf[3]
+                f2_raw = (buf[4] << 8) | buf[5]
+                if 50 < f1_raw < 30000:
+                    cpu_rpm = int(round(2156220 / f1_raw))
+                    duty1 = int(round((buf[16] * 100.0) / 255.0)) if buf[16] > 0 else None
+                    data["fanSpeeds"].append({
+                        "name": "CPU Fan",
+                        "rpm": cpu_rpm,
+                        "unit": "RPM",
+                        "source": "EC / InsydeDCHU Sensor",
+                        "status": f"{duty1}% Duty" if duty1 is not None else "Active",
+                    })
+                if 50 < f2_raw < 30000:
+                    gpu_rpm = int(round(2156220 / f2_raw))
+                    duty2 = int(round((buf[19] * 100.0) / 255.0)) if buf[19] > 0 else None
+                    data["fanSpeeds"].append({
+                        "name": "GPU Fan",
+                        "rpm": gpu_rpm,
+                        "unit": "RPM",
+                        "source": "EC / InsydeDCHU Sensor",
+                        "status": f"{duty2}% Duty" if duty2 is not None else "Active",
+                    })
+                if data["cpuPackageTemp"] is None and 15 <= buf[18] <= 115:
+                    data["cpuPackageTemp"] = float(buf[18])
+                    data["sensorSource"] = "EC / InsydeDCHU Hardware Telemetry"
+        except Exception:
+            pass
+
         # 7. Hardware Monitor Services (LibreHardwareMonitor / OpenHardwareMonitor for desktops and monitoring services)
         for ohm_ns in ["root/LibreHardwareMonitor", "root/OpenHardwareMonitor"]:
             try:
@@ -3692,6 +3925,111 @@ class HardwareCollector:
             return "Wi-Fi 1 (802.11b)"
         return rt
 
+    def _get_wifi_channel_width(self, target_bssid=None):
+        """Queries wlanapi.dll BSS Information Elements for active Wi-Fi channel width (20/40/80/160/320 MHz)."""
+        try:
+            wlanapi = ctypes.WinDLL("wlanapi.dll")
+
+            class _GUID(ctypes.Structure):
+                _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD), ("Data3", wintypes.WORD), ("Data4", ctypes.c_ubyte * 8)]
+
+            class _WLAN_IF_INFO(ctypes.Structure):
+                _fields_ = [("InterfaceGuid", _GUID), ("strInterfaceDescription", wintypes.WCHAR * 256), ("isState", wintypes.DWORD)]
+
+            class _WLAN_IF_LIST(ctypes.Structure):
+                _fields_ = [("dwNumberOfItems", wintypes.DWORD), ("dwIndex", wintypes.DWORD), ("InterfaceInfo", _WLAN_IF_INFO * 1)]
+
+            class _DOT11_SSID(ctypes.Structure):
+                _fields_ = [("uSSIDLength", wintypes.ULONG), ("ucSSID", ctypes.c_ubyte * 32)]
+
+            class _WLAN_RATE_SET(ctypes.Structure):
+                _fields_ = [("uRateSetLength", wintypes.ULONG), ("usRateSet", wintypes.USHORT * 126)]
+
+            class _WLAN_BSS_ENTRY(ctypes.Structure):
+                _fields_ = [
+                    ("dot11Ssid", _DOT11_SSID), ("uPhyId", wintypes.ULONG),
+                    ("dot11Bssid", ctypes.c_ubyte * 6), ("dot11BssType", wintypes.DWORD),
+                    ("dot11BssPhyType", wintypes.DWORD), ("lRssi", ctypes.c_long),
+                    ("uLinkQuality", wintypes.ULONG), ("bInRegDomain", wintypes.BOOL),
+                    ("usBeaconPeriod", wintypes.USHORT), ("ullTimestamp", ctypes.c_uint64),
+                    ("ullHostTimestamp", ctypes.c_uint64), ("usCapabilityInformation", wintypes.USHORT),
+                    ("ulChCenterFrequency", wintypes.ULONG), ("wlanRateSet", _WLAN_RATE_SET),
+                    ("ulIeOffset", wintypes.ULONG), ("ulIeSize", wintypes.ULONG),
+                ]
+
+            class _WLAN_BSS_LIST(ctypes.Structure):
+                _fields_ = [("dwTotalSize", wintypes.DWORD), ("dwNumberOfItems", wintypes.DWORD), ("wlanBssEntries", _WLAN_BSS_ENTRY * 1)]
+
+            neg_ver = wintypes.DWORD()
+            handle = wintypes.HANDLE()
+            if wlanapi.WlanOpenHandle(2, None, ctypes.byref(neg_ver), ctypes.byref(handle)) != 0:
+                return None
+
+            p_if_list = ctypes.c_void_p()
+            try:
+                if wlanapi.WlanEnumInterfaces(handle, None, ctypes.byref(p_if_list)) != 0 or not p_if_list:
+                    return None
+                if_list = ctypes.cast(p_if_list, ctypes.POINTER(_WLAN_IF_LIST)).contents
+                if if_list.dwNumberOfItems == 0:
+                    return None
+                if_arr = (_WLAN_IF_INFO * if_list.dwNumberOfItems).from_address(p_if_list.value + 8)
+                target_bssid_norm = (target_bssid or "").lower().replace("-", ":")
+
+                for iface in if_arr:
+                    if iface.isState != 1:  # wlan_interface_state_connected
+                        continue
+                    p_bss = ctypes.c_void_p()
+                    if wlanapi.WlanGetNetworkBssList(handle, ctypes.byref(iface.InterfaceGuid), None, 1, True, None, ctypes.byref(p_bss)) != 0 or not p_bss:
+                        continue
+                    try:
+                        bss_list = ctypes.cast(p_bss, ctypes.POINTER(_WLAN_BSS_LIST)).contents
+                        entries = (_WLAN_BSS_ENTRY * bss_list.dwNumberOfItems).from_address(p_bss.value + 8)
+                        for e in entries:
+                            bssid = ":".join(f"{b:02x}" for b in e.dot11Bssid)
+                            if target_bssid_norm and bssid != target_bssid_norm:
+                                continue
+                            raw_ie = bytes((ctypes.c_ubyte * e.ulIeSize).from_address(ctypes.addressof(e) + e.ulIeOffset))
+                            width_mhz = None
+                            idx = 0
+                            while idx + 2 <= len(raw_ie):
+                                tag = raw_ie[idx]
+                                ln = raw_ie[idx + 1]
+                                payload = raw_ie[idx + 2 : idx + 2 + ln]
+                                if tag == 255 and ln >= 2 and payload[0] == 106:  # EHT Operation (Wi-Fi 7)
+                                    if ln >= 6 and (payload[1] & 0x01):
+                                        cw_eht = payload[2] & 0x07
+                                        width_mhz = {0: 20, 1: 40, 2: 80, 3: 160, 4: 320}.get(cw_eht, width_mhz)
+                                elif tag == 255 and ln >= 7 and payload[0] == 36:  # HE Operation (6 GHz Info)
+                                    if payload[3] & 0x02:
+                                        cw_6g = payload[6] & 0x03
+                                        width_mhz = max(width_mhz or 0, {0: 20, 1: 40, 2: 80, 3: 160}.get(cw_6g, 20))
+                                elif tag == 192 and ln >= 3:  # VHT Operation
+                                    cw_vht = payload[0]
+                                    if cw_vht == 1:
+                                        if payload[2] != 0 and abs(int(payload[2]) - int(payload[1])) == 8:
+                                            width_mhz = max(width_mhz or 0, 160)
+                                        else:
+                                            width_mhz = max(width_mhz or 0, 80)
+                                    elif cw_vht == 2:
+                                        width_mhz = max(width_mhz or 0, 160)
+                                    elif cw_vht == 3:
+                                        width_mhz = max(width_mhz or 0, 160)
+                                elif tag == 61 and ln >= 2:  # HT Operation
+                                    if width_mhz is None:
+                                        width_mhz = 40 if (payload[1] & 0x04) else 20
+                                idx += 2 + ln
+                            if width_mhz:
+                                return f"{width_mhz} MHz"
+                    finally:
+                        wlanapi.WlanFreeMemory(p_bss)
+            finally:
+                if p_if_list:
+                    wlanapi.WlanFreeMemory(p_if_list)
+                wlanapi.WlanCloseHandle(handle, None)
+        except Exception:
+            pass
+        return None
+
     def _get_wlan_details(self):
         """Queries netsh wlan interfaces/drivers and NDI driver capabilities for Wi-Fi protocol, security, and bands."""
         info = {
@@ -3700,6 +4038,7 @@ class HardwareCollector:
             "protocol": None,
             "band": None,
             "channel": None,
+            "channelWidth": None,
             "securityType": None,
             "receiveRateMbps": None,
             "transmitRateMbps": None,
@@ -3716,6 +4055,7 @@ class HardwareCollector:
             )
             auth = None
             cipher = None
+            bssid = None
             for line in out_if.splitlines():
                 if ":" not in line:
                     continue
@@ -3723,6 +4063,8 @@ class HardwareCollector:
                 kl = k.lower()
                 if kl == "ssid" and v:
                     info["ssid"] = v
+                elif kl in ("ap bssid", "bssid") and v:
+                    bssid = v
                 elif kl == "band" and v:
                     info["band"] = v
                 elif kl == "channel" and v:
@@ -3746,6 +4088,9 @@ class HardwareCollector:
                 elif kl == "signal" and v:
                     info["signalPercent"] = v
 
+            if info["ssid"]:
+                info["channelWidth"] = self._get_wifi_channel_width(bssid)
+
             if info["radioType"]:
                 info["protocol"] = self._map_wifi_protocol(info["radioType"], info["band"] or "")
             if auth and cipher and cipher.lower() != "none":
@@ -3758,6 +4103,8 @@ class HardwareCollector:
                 bw_parts.append(info["band"])
             if info["channel"]:
                 bw_parts.append(f"Ch {info['channel']}")
+            if info["channelWidth"]:
+                bw_parts.append(info["channelWidth"])
             rx = info["receiveRateMbps"]
             tx = info["transmitRateMbps"]
             if rx is not None and tx is not None:
@@ -5310,7 +5657,35 @@ class HardwareCollector:
             if not data["firstUseDate"] and oem_first:
                 data["firstUseDate"] = oem_first
 
-        # 8. Conservation Mode / Battery Threshold Detection
+        # 8. Cell Identity Normalization & Cell Count Estimation
+        mfr_str = (data.get("manufacturer") or "").strip()
+        if mfr_str.lower() in ("notebook", "oem", "standard"):
+            data["manufacturer"] = f"{mfr_str} (Generic ODM Firmware)"
+        dev_str = (data.get("deviceName") or "").strip()
+        if dev_str.upper() in ("BAT", "BAT0", "BAT1"):
+            data["deviceName"] = f"{dev_str} (ACPI Control Method)"
+        sn_str = (data.get("serialNumber") or "").strip()
+        if sn_str in ("0001", "0000", "1", "0"):
+            data["serialNumber"] = f"{sn_str} (Firmware Default)"
+
+        v_str = data.get("designVoltage") if data.get("designVoltage") != "N/A" else data.get("voltage")
+        if v_str and v_str != "N/A":
+            m_v = re.search(r"([\d\.]+)\s*V", str(v_str))
+            if m_v:
+                volts = float(m_v.group(1))
+                cells = None
+                if 6.8 <= volts <= 8.9:
+                    cells = 2
+                elif 10.2 <= volts <= 13.3:
+                    cells = 3
+                elif 13.8 <= volts <= 17.6:
+                    cells = 4
+                elif 20.5 <= volts <= 26.4:
+                    cells = 6
+                if cells and f"{cells}-Cell" not in data["chemistry"]:
+                    data["chemistry"] = f"{cells}-Cell {data['chemistry']}"
+
+        # 9. Conservation Mode / Battery Threshold Detection
         try:
             data["conservationMode"] = self._detect_battery_threshold_mode(data)
         except Exception:
